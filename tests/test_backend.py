@@ -756,6 +756,102 @@ class TestLocHinhAnhProV30(unittest.TestCase):
                 vision_ai.APP_DATA_DIR = orig_dir
                 vision_ai.VISION_CONFIG_FILE = orig_file
 
+    def test_payslip_and_gps_landscape_anti_mistake(self) -> None:
+        from PIL import ImageDraw
+        from backend.ai_classifier import classify_media_item, evaluate_review_flag, extract_visual_features
+        from backend.nl_filter import parse_vietnamese_query
+
+        # 1. Filename keyword cues for payslips, salary slips, bank statements
+        for fname in (
+            "IMG_202612_PhieuLuong.jpg",
+            "bang_luong_T12.jpg",
+            "payslip_december.jpg",
+            "salary_2026.png",
+            "sao_ke_nganhang.jpg",
+        ):
+            cat, conf, _tags, _reason = classify_media_item(
+                fname, Path(fname).suffix, "image", 1600, 1200, True, "TP. Hồ Chí Minh", "TP. Hồ Chí Minh", {}
+            )
+            self.assertEqual(cat, "Tài liệu & Hóa đơn", fname)
+            self.assertGreaterEqual(conf, 0.90, fname)
+
+        # Layer 1 NL query recognizes "phiếu lương"
+        parsed = parse_vietnamese_query("lọc ảnh phiếu lương tháng 12")
+        self.assertIn("Tài liệu & Hóa đơn", parsed["categories"])
+        self.assertEqual(parsed["month"], 12)
+
+        # 2. Blind-filename digital payslip with BLUE HEADER BANNER at top (previously mistaken for sky!)
+        img_blue_hdr = Image.new("RGB", (800, 600), (245, 246, 248))
+        draw = ImageDraw.Draw(img_blue_hdr)
+        draw.rectangle((0, 0, 800, 185), fill=(36, 110, 198))  # big blue banner in upper 42/96
+        for row_y in range(215, 560, 26):
+            draw.line((40, row_y, 760, row_y), fill=(175, 182, 192), width=2)
+            for col_x in (60, 210, 410, 560, 680):
+                draw.rectangle((col_x, row_y + 6, col_x + 70, row_y + 15), fill=(35, 38, 44))
+        feats_blue = extract_visual_features(img_blue_hdr)
+        cat_b, conf_b, _tb, _rb = classify_media_item(
+            "IMG_9901.JPG", ".jpg", "image", 800, 600, True, "TP. Hồ Chí Minh", "TP. Hồ Chí Minh", feats_blue
+        )
+        self.assertEqual(cat_b, "Tài liệu & Hóa đơn", f"Blue-header payslip misclassified! feats={feats_blue}")
+
+        # 3. Blind-filename warm-lit indoor phone photo of paper payslip on desk (landscape + GPS)
+        img_warm_doc = Image.new("RGB", (800, 600), (120, 88, 60))  # warm wood desk border
+        dw = ImageDraw.Draw(img_warm_doc)
+        dw.rectangle((110, 55, 690, 555), fill=(224, 217, 198))  # slightly warm off-white paper
+        for row_y in range(95, 520, 24):
+            for col_x in (145, 275, 420, 560):
+                dw.rectangle((col_x, row_y, col_x + 68, row_y + 8), fill=(52, 48, 44))
+        feats_warm = extract_visual_features(img_warm_doc)
+        cat_w, _cw, _tw, _rw = classify_media_item(
+            "IMG_9902.JPG", ".jpg", "image", 800, 600, True, "Hà Nội", "Hà Nội", feats_warm
+        )
+        self.assertNotEqual(cat_w, "Phong cảnh & Du lịch", f"Warm indoor payslip became Travel! feats={feats_warm}")
+        self.assertEqual(cat_w, "Tài liệu & Hóa đơn", f"Warm indoor payslip feats={feats_warm}")
+
+        # 4. Ambiguous landscape photo with GPS must NOT be forced into Travel; must flag review!
+        amb_feats = {
+            "white_ratio": 0.1,
+            "low_sat_ratio": 0.25,
+            "paper_like_ratio": 0.15,
+            "center_paper_ratio": 0.15,
+            "lower_paper_ratio": 0.15,
+            "text_row_ratio": 0.05,
+            "warm_food_ratio": 0.08,
+            "upper_sky_ratio": 0.05,
+            "green_ratio": 0.05,
+            "sunset_ratio": 0.05,
+            "mean_sat": 45.0,
+            "edge_mean": 8.0,
+        }
+        cat_a, conf_a, _ta, reason_a = classify_media_item(
+            "IMG_9903.JPG", ".jpg", "image", 4000, 3000, True, "TP. Hồ Chí Minh", "TP. Hồ Chí Minh", amb_feats
+        )
+        rev_a, _ = evaluate_review_flag(cat_a, conf_a, "exif", "image", "TP. Hồ Chí Minh")
+        self.assertNotEqual(cat_a, "Phong cảnh & Du lịch")
+        self.assertLess(conf_a, 0.80)
+        self.assertTrue(rev_a)
+        self.assertIn("TP. Hồ Chí Minh", reason_a)
+
+        # 5. Pure color-only sky guess must have confidence < 0.80 so it triggers Cần duyệt
+        sky_feats = dict(amb_feats, upper_sky_ratio=0.40)
+        cat_s, conf_s, _ts, _rs = classify_media_item(
+            "IMG_9904.JPG", ".jpg", "image", 4000, 3000, True, "", "", sky_feats
+        )
+        rev_s, _ = evaluate_review_flag(cat_s, conf_s, "exif", "image", "")
+        self.assertEqual(cat_s, "Phong cảnh & Du lịch")
+        self.assertLess(conf_s, 0.80)
+        self.assertTrue(rev_s)
+
+        # 6. Real photorealistic landscape assets must NOT be misclassified as documents
+        assets_dir = PROJECT_ROOT / "backend" / "assets"
+        for asset_name in ("sample_phuquoc_beach.jpg", "sample_dalat_landscape.jpg"):
+            with Image.open(assets_dir / asset_name) as im:
+                f_real = extract_visual_features(im)
+            cat_r, _cr, _tr, _rr = classify_media_item(
+                "IMG_BLIND.JPG", ".jpg", "image", 1600, 1066, True, "", "", f_real
+            )
+            self.assertNotEqual(cat_r, "Tài liệu & Hóa đơn", asset_name)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -137,7 +137,11 @@ _CATEGORY_DEFS: list[tuple[str, str, list[str], list[str]]] = [
     (
         "Tài liệu & Hóa đơn",
         "Hóa đơn",
-        ["hoa don", "bien lai", "tai lieu", "giay to", "chung tu", "bill", "receipt", "invoice", "hop dong", "cccd", "cmnd"],
+        [
+            "hoa don", "bien lai", "tai lieu", "giay to", "chung tu", "bill", "receipt",
+            "invoice", "hop dong", "cccd", "cmnd", "phieu luong", "bang luong",
+            "payslip", "salary", "payroll", "sao ke", "bang ke", "ho chieu", "passport",
+        ],
         [],
     ),
     (

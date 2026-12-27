@@ -47,11 +47,11 @@ SCREENSHOT_RE = re.compile(
     re.IGNORECASE,
 )
 DOCUMENT_RE = re.compile(
-    r"(hoa[\s_-]?don|hoadon|bien[\s_-]?lai|bienlai|(?:^|[\s_\-.])bill(?:$|[\s_\-.])|(?:^|[\s_\-.])invoice(?:$|[\s_\-.])|(?:^|[\s_\-.])receipt(?:$|[\s_\-.])|(?:^|[\s_\-.])scan(?:$|[\s_\-.])|tai[\s_-]?lieu|hop[\s_-]?dong|(?:^|[\s_\-.])cccd(?:$|[\s_\-.])|(?:^|[\s_\-.])cmnd(?:$|[\s_\-.])|giay[\s_-]?to)",
+    r"(hoa[\s_-]?don|hoadon|bien[\s_-]?lai|bienlai|phieu[\s_-]?luong|phieuluong|bang[\s_-]?luong|bangluong|bang[\s_-]?ke|bangke|sao[\s_-]?ke|saoke|chung[\s_-]?tu|chungtu|to[\s_-]?khai|tokhai|chuyen[\s_-]?khoan|chuyenkhoan|ho[\s_-]?chieu|hochieu|ho[\s_-]?so|hoso|(?:^|[\s_\-.])payslip(?:$|[\s_\-.])|pay[\s_-]?slip|(?:^|[\s_\-.])salary(?:$|[\s_\-.])|(?:^|[\s_\-.])payroll(?:$|[\s_\-.])|(?:^|[\s_\-.])statement(?:$|[\s_\-.])|(?:^|[\s_\-.])bill(?:$|[\s_\-.])|(?:^|[\s_\-.])invoice(?:$|[\s_\-.])|(?:^|[\s_\-.])receipt(?:$|[\s_\-.])|(?:^|[\s_\-.])scan(?:$|[\s_\-.])|tai[\s_-]?lieu|hop[\s_-]?dong|(?:^|[\s_\-.])cccd(?:$|[\s_\-.])|(?:^|[\s_\-.])cmnd(?:$|[\s_\-.])|(?:^|[\s_\-.])gplx(?:$|[\s_\-.])|(?:^|[\s_\-.])bhxh(?:$|[\s_\-.])|(?:^|[\s_\-.])passport(?:$|[\s_\-.])|giay[\s_-]?to|bao[\s_-]?cao|baocao)",
     re.IGNORECASE,
 )
 FOOD_RE = re.compile(
-    r"((?:^|[\s_\-.])pho(?:bo|ga|[\s_\-.]|$)|phobo|(?:^|[\s_\-.])food(?:$|[\s_\-.])|(?:^|[\s_\-.])coffee(?:$|[\s_\-.])|(?:^|[\s_\-.])cafe(?:$|[\s_\-.])|ca[\s_-]?phe|bua[\s_-]?an|mon[\s_-]?an|am[\s_-]?thuc|(?:^|[\s_\-.])latte(?:$|[\s_\-.])|(?:^|[\s_\-.])brunch(?:$|[\s_\-.])|(?:^|[\s_\-.])banh(?:$|[\s_\-.])|tra[\s_-]?sua|com[\s_-]?tam|(?:^|[\s_\-.])lunch(?:$|[\s_\-.])|(?:^|[\s_\-.])dinner(?:$|[\s_\-.]))",
+    r"((?:^|[\s_\-.])pho(?:bo|ga|[\s_\-.]|$)|phobo|(?:^|[\s_\-.])food(?:$|[\s_\-.])|(?:^|[\s_\-.])coffee(?:$|[\s_\-.])|(?:^|[\s_\-.])cafe(?:sang|sua|den|da|[\s_\-.]|$)|cafesang|caphe|ca[\s_-]?phe|bua[\s_-]?an|mon[\s_-]?an|am[\s_-]?thuc|(?:^|[\s_\-.])latte(?:$|[\s_\-.])|(?:^|[\s_\-.])brunch(?:$|[\s_\-.])|(?:^|[\s_\-.])banh(?:$|[\s_\-.])|tra[\s_-]?sua|com[\s_-]?tam|(?:^|[\s_\-.])lunch(?:$|[\s_\-.])|(?:^|[\s_\-.])dinner(?:$|[\s_\-.]))",
     re.IGNORECASE,
 )
 PORTRAIT_RE = re.compile(
@@ -83,10 +83,16 @@ def extract_visual_features(img: Image.Image) -> dict[str, float]:
 
     rgb_bytes = rgb.tobytes()
     hsv_bytes = hsv.tobytes()
+    gray_bytes = gray.tobytes()
     total = 96 * 96
 
     white_pixels = 0
     low_sat_pixels = 0
+    paper_like_pixels = 0
+    center_paper_pixels = 0
+    center_paper_total = 0
+    lower_paper_pixels = 0
+    lower_total = 96 * (96 - 42)
     warm_food_pixels = 0
     skin_pixels = 0
     sky_blue_pixels = 0
@@ -109,6 +115,7 @@ def extract_visual_features(img: Image.Image) -> dict[str, float]:
 
     flat_h_pairs = 0
     h_pairs_total = 96 * 95
+    row_transitions = [0] * 96
 
     for idx in range(total):
         o = idx * 3
@@ -124,6 +131,15 @@ def extract_visual_features(img: Image.Image) -> dict[str, float]:
             white_pixels += 1
         if s < 42:
             low_sat_pixels += 1
+        is_paper_like = v >= 165 and s <= 58
+        if is_paper_like:
+            paper_like_pixels += 1
+            if y >= 42:
+                lower_paper_pixels += 1
+        if 14 <= x <= 82 and 10 <= y <= 86:
+            center_paper_total += 1
+            if is_paper_like:
+                center_paper_pixels += 1
         if v < 52:
             dark_pixels += 1
 
@@ -156,12 +172,19 @@ def extract_visual_features(img: Image.Image) -> dict[str, float]:
                 <= 6
             ):
                 flat_h_pairs += 1
+            if abs(gray_bytes[idx] - gray_bytes[idx + 1]) >= 28:
+                row_transitions[y] += 1
 
     gray_std = float(ImageStat.Stat(gray).stddev[0])
+    text_rows = sum(1 for cnt in row_transitions if cnt >= 6)
 
     return {
         "white_ratio": white_pixels / total,
         "low_sat_ratio": low_sat_pixels / total,
+        "paper_like_ratio": paper_like_pixels / total,
+        "center_paper_ratio": center_paper_pixels / max(1, center_paper_total),
+        "lower_paper_ratio": lower_paper_pixels / max(1, lower_total),
+        "text_row_ratio": text_rows / 96.0,
         "warm_food_ratio": warm_food_pixels / total,
         "sky_blue_ratio": sky_blue_pixels / total,
         "upper_sky_ratio": upper_sky / max(1, upper_total),
@@ -280,6 +303,33 @@ def classify_media_item(
             "Phát hiện nền trắng sáng chiếm đa số với mật độ nét chữ sắc nét",
         )
 
+    # Relaxed heuristic for photographed payslips / receipts under indoor lighting
+    # or digital tables with colored (e.g. blue) header banners above light rows.
+    if (
+        f.get("center_paper_ratio", 0) > 0.44
+        and f.get("low_sat_ratio", 0) > 0.45
+        and f.get("text_row_ratio", 0) > 0.16
+        and f.get("edge_mean", 0) > 9
+    ):
+        return (
+            "Tài liệu & Hóa đơn",
+            0.84,
+            ["Tài liệu", "Giấy tờ", "Văn bản"],
+            "Phát hiện vùng giấy sáng/độ bão hòa thấp kèm nhiều dòng chữ ngang (giống phiếu lương, hóa đơn, tài liệu)",
+        )
+
+    if (
+        f.get("lower_paper_ratio", 0) > 0.50
+        and f.get("text_row_ratio", 0) > 0.14
+        and f.get("mean_sat", 100) < 62
+    ):
+        return (
+            "Tài liệu & Hóa đơn",
+            0.82,
+            ["Tài liệu", "Bảng biểu", "Văn bản"],
+            "Phát hiện nền sáng dạng bảng biểu/văn bản nhiều dòng chữ ngang (tránh nhầm tiêu đề xanh thành bầu trời)",
+        )
+
     # 4. Food & Drink detection (filename cues)
     if FOOD_RE.search(filename):
         tags = ["Ẩm thực", "Quán xá"]
@@ -331,7 +381,7 @@ def classify_media_item(
             f"Nhận diện ảnh phong cảnh du lịch{f' có GPS {city}' if city else ''}",
         )
 
-    # 7. Visual food heuristic (exclude sunsets/sky)
+    # 7. Visual food heuristic (exclude sunsets/sky and neutral paper)
     if (
         f.get("warm_food_ratio", 0) > 0.24
         and f.get("upper_sky_ratio", 0) < 0.08
@@ -344,12 +394,17 @@ def classify_media_item(
             tags.append(city)
         return (
             "Đồ ăn & Ẩm thực",
-            0.81,
+            0.78,
             tags[:4],
-            "Phân tích sắc ấm bão hòa cao ở trung tâm khung hình (đặc trưng món ăn/cà phê)",
+            "Phân tích sắc ấm bão hòa cao ở trung tâm khung hình (đặc trưng món ăn/cà phê) — nên xem nhanh",
         )
 
-    if (
+    # Guard color-only sky/landscape heuristic against paper/table documents with blue headers
+    is_likely_doc_or_table = (
+        (f.get("lower_paper_ratio", 0) > 0.42 and f.get("text_row_ratio", 0) > 0.12)
+        or (f.get("low_sat_ratio", 0) > 0.55 and f.get("text_row_ratio", 0) > 0.14)
+    )
+    if not is_likely_doc_or_table and (
         f.get("upper_sky_ratio", 0) > 0.16
         or f.get("green_ratio", 0) > 0.26
         or f.get("sunset_ratio", 0) > 0.20
@@ -357,31 +412,32 @@ def classify_media_item(
         tags = ["Phong cảnh"]
         if f.get("sunset_ratio", 0) > 0.18:
             tags.append("Hoàng hôn")
-            reason = f"Nhận diện bầu trời hoàng hôn rực ấm{f' tại {city}' if city else ''}"
+            reason = f"Đoán theo màu hoàng hôn rực ấm{f' tại {city}' if city else ''} — nên kiểm tra lại (hoặc bật AI Nhìn ảnh)"
         elif f.get("green_ratio", 0) > 0.24:
             tags.append("Thiên nhiên")
-            reason = f"Nhận diện mảng xanh thiên nhiên & không gian mở{f' tại {city}' if city else ''}"
+            reason = f"Đoán theo mảng xanh thiên nhiên{f' tại {city}' if city else ''} — nên kiểm tra lại (hoặc bật AI Nhìn ảnh)"
         else:
             tags.append("Ngoài trời")
-            reason = f"Nhận diện bầu trời xanh chiếm vùng trên khung hình{f' tại {city}' if city else ''}"
+            reason = f"Đoán theo tông xanh vùng trên khung hình{f' tại {city}' if city else ''} — nên kiểm tra lại (hoặc bật AI Nhìn ảnh)"
         if city:
             tags.append(city)
-        return ("Phong cảnh & Du lịch", 0.85, tags[:4], reason)
+        # Keep confidence < 0.80 so color-only guesses automatically trigger Cần duyệt warning!
+        return ("Phong cảnh & Du lịch", 0.76, tags[:4], reason)
 
-    if city and is_landscape and has_camera_exif:
-        return (
-            "Phong cảnh & Du lịch",
-            0.80,
-            ["Du lịch", city, "Góc rộng"],
-            f"Ảnh chụp ngang có tọa độ GPS tại {location_name}",
+    # Low-confidence ambiguous fallback (do NOT blindly force GPS landscape photos into Travel!)
+    fallback_tags = ["Cần duyệt", ext_l.lstrip(".").upper()]
+    if city:
+        fallback_tags.append(city)
+        fallback_reason = (
+            f"Ảnh {ext_l.lstrip('.').upper()} có GPS {city} nhưng chưa rõ chủ thể — không tự ép vào Phong cảnh để tránh nhầm giấy tờ/phiếu lương"
         )
-
-    # Low-confidence ambiguous fallback
+    else:
+        fallback_reason = f"Ảnh {ext_l.lstrip('.').upper()} không rõ chủ thể & thiếu tín hiệu EXIF/GPS — nên kiểm tra lại"
     return (
         "Đồ họa & Khác",
         0.64,
-        ["Cần duyệt", ext_l.lstrip(".").upper()],
-        f"Ảnh {ext_l.lstrip('.').upper()} không rõ chủ thể & thiếu tín hiệu EXIF/GPS — nên kiểm tra lại",
+        fallback_tags[:4],
+        fallback_reason,
     )
 
 

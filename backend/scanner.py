@@ -162,7 +162,7 @@ BLOCKED_PREFIXES = (
 
 ISO6709_RE = re.compile(r"([+-]\d+(?:\.\d+)?)([+-]\d+(?:\.\d+)?)")
 EXIF_ORIENTATION_SWAP = {5, 6, 7, 8}
-CACHE_SCHEMA_VERSION = "v3"
+CACHE_SCHEMA_VERSION = "v4"
 
 
 def is_safe_workspace_path(path: Path) -> bool:
