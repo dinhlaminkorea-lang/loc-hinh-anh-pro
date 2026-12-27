@@ -1,23 +1,28 @@
-# Lọc Hình Ảnh Pro (v3.2 AI Vision)
+# Lọc Hình Ảnh Pro (v4.0 — AI Tự Học & Vision Studio)
 
-Phần mềm phân loại hình ảnh và video thông minh chạy trực tiếp trên máy tính (Windows / macOS / Linux) với giao diện trực quan 4 bước, **trợ lý AI chat 2 lớp (Lớp 1 offline tiếng Việt + Lớp 2 Gemini Vision nhìn nội dung ảnh thật)**, hiệu ứng ảnh/video **bay vào từng thư mục đích bằng GPU WAAPI siêu nhẹ** và tối ưu chuyên sâu cho **Sony (ARW / XAVC XML)** & **iPhone (HEIC / Live Photo / ProRAW)**.
+Phần mềm phân loại hình ảnh và video thông minh chạy trực tiếp trên máy tính (Windows / macOS / Linux) với giao diện **Studio gọn đẹp 1 hàng tiêu đề**, **AI Vision luôn bật (kèm ghép 3 khung hình video Đầu/Giữa/Cuối)**, **Trí nhớ AI tự học (`learning_memory` — càng dùng càng thông minh)**, hiệu ứng ảnh/video **bay vào từng thư mục đích bằng GPU WAAPI siêu nhẹ** và tối ưu chuyên sâu cho **Sony (ARW / XAVC XML)** & **iPhone (HEIC / Live Photo / ProRAW)**.
 
 ## Tính năng nổi bật
 
-1. **Trợ lý AI Chat lọc ảnh 2 lớp (v3.2 · Lớp 1 Offline + Lớp 2 Nhìn ảnh thật)**
-   - **Lớp 1 (Offline, ~1ms)**: thanh chat gọn ngay trên dải phân tích AI, hiểu tự nhiên tiếng Việt (bí danh Sài Gòn/TP.HCM/ĐL/PQ/ĐN, ngày/tháng/năm/khoảng ngày, chủ đề, thiết bị/lens, RAW/Live Photo, ảnh mờ/trùng, tên thư mục tùy chỉnh).
-   - **Lớp 2 (AI Vision · Gemini Interactions API)**: bấm nút **`Lớp 1 · Offline`** để chuyển sang **`Lớp 2 · Nhìn ảnh`**, lọc theo nội dung hình ảnh thật ngay cả khi tên file là `DSC09999.JPG` (ví dụ: `"lọc ảnh có ly cà phê đặt trên bàn gỗ"`, `"ảnh có người mặc áo trắng"`). Hỗ trợ nút **`Nhìn ảnh AI`** để quét mô tả + OCR toàn thư mục một lần và lưu cache SQLite (`vision_cache`) dùng lại vĩnh viễn.
-   - **Bảo mật & Tiết kiệm chi phí**: chỉ gửi thumbnail nhỏ `≤384px` với `store=False` (không lưu ảnh gốc lên máy chủ), tự lọc sơ bộ bằng metadata trước khi gọi AI, và cặp `RAW+JPG` / `Live Photo` chỉ gửi **1 ảnh đại diện**. Cấu hình `GEMINI_API_KEY` qua biến môi trường hoặc trong **Tùy chọn Pro → AI Nhìn ảnh**.
-   - Đồng bộ 2 cột: tự tạo **1 thư mục mới nổi bật** ở cột phải + **lọc sẵn danh sách bên trái** để xem trước, kèm chip tiêu chí bấm **`×`** để nới lọc, gợi ý nới điều kiện khi 0 tệp khớp, và nút **Chỉ chạy nhóm này**.
+1. **AI Vision luôn bật & Ghép 3 khung hình Video (v4.0)**
+   - **Tự động nhìn ảnh mới khi mở thư mục** (`auto_vision_on_scan` bật sẵn, giới hạn an toàn 40 ảnh đại diện mới mỗi lượt và dùng cache SQLite `vision_cache` để không bao giờ tốn lại lượt cũ). Có thể bật/tắt nhanh bất cứ lúc nào trong **Tùy chọn Pro → AI Nhìn ảnh**.
+   - **Ghép Storyboard 3 khung hình cho Video**: tự trích khung hình tại `15%`, `50%`, `82%` bằng PyAV `NONKEY` và ghép ngang trước khi gửi Gemini Vision giúp nhận diện nội dung video chuẩn xác hơn nhiều so với 1 frame đầu.
+   - **Trợ lý AI Chat 2 lớp**: Lớp 1 Offline (~1ms, hiểu bí danh Sài Gòn/TP.HCM/ĐL/PQ/ĐN, ngày/tháng/năm, chủ đề, thiết bị/lens) + Lớp 2 Gemini Vision lọc theo vật thể/bối cảnh thật. Ghi nhớ 2–3 lệnh chat gần đây thành nút bấm nhanh và có nút **`×`** xóa nhanh.
+   - **Bảo mật & Tiết kiệm chi phí**: chỉ gửi thumbnail nhỏ `≤384px` với `store=False` (không lưu ảnh gốc lên máy chủ), cặp `RAW+JPG` / `Live Photo` chỉ gửi **1 ảnh đại diện**. Hỗ trợ `GEMINI_VISION_KEY` / `GEMINI_API_KEY` qua biến môi trường hoặc nhập cục bộ trong **Tùy chọn Pro → AI Nhìn ảnh**.
 
-2. **Quét đa luồng siêu tốc & Cache SQLite WAL (LRU 400 MB)**
+2. **Trí nhớ AI tự học — Càng dùng càng thông minh (v4.0)**
+   - Mỗi khi bạn kéo thả hoặc đổi thư mục cho một ảnh/tài liệu, thông báo hiện ngay nút **Nhớ gu này** (và có nút **Dạy AI nhớ thư mục này** ngay trong cửa sổ xem ảnh Inspector).
+   - Lưu đồng thời **dHash (Hamming ≤ 8)** để nhận diện bố cục giống nhau (phiếu lương, hóa đơn mẫu lặp lại), **từ khóa/OCR bigram tiếng Việt**, và tự **nhúng sở thích few-shot** thẳng vào câu lệnh Gemini Vision.
+   - Quản lý trực quan tại **Tùy chọn Pro → mục 6. Trí nhớ AI tự học** (xóa lẻ từng mẫu hoặc đặt lại toàn bộ) và chip **`Đã học N gu`** ngay trên thanh phân tích AI.
+
+3. **Quét đa luồng siêu tốc & Cache SQLite WAL (LRU 400 MB)**
    - Hỗ trợ ảnh: `JPG, JPEG, PNG, WebP, GIF, BMP, TIFF, HEIC/HEIF, AVIF, RAW (CR2, NEF, ARW, DNG)`.
    - Hỗ trợ video: `MP4, MOV, MKV, AVI, WebM, M4V, 3GP, FLV, WMV` + đọc sidecar Sony XAVC `.XML`.
    - Giải mã nhanh JPEG bằng `draft()`, trích keyframe video bằng PyAV `NONKEY`, lưu cache SQLite WAL (tăng tốc >100× khi mở lại) kèm nút **Dọn cache thumbnail** và tự động giới hạn LRU 400 MB.
    - Tự khóa cặp **RAW+JPG** & **Live Photo (HEIC+MOV)** để không bao giờ tách rời nhau khi sắp xếp.
    - Tích hợp sẵn thư mục **Demo (33 ảnh & video mẫu + 1 sidecar Sony XML)** để trải nghiệm ngay (có sẵn cả bản sao trùng 100% SHA-256 & ảnh burst mờ).
 
-3. **Bộ lọc đa tiêu chí, Sắp xếp & Dọn ảnh trùng an toàn**
+4. **Bộ lọc đa tiêu chí, Sắp xếp & Dọn ảnh trùng an toàn**
    - **Bộ lọc + đa tiêu chí**: kết hợp cùng lúc nhiều định dạng, thiết bị, ống kính, địa điểm/GPS, khoảng thời gian (`Từ → Đến` hoặc nhanh), dung lượng (`<1MB` → `>20MB`), tỉ lệ khung hình/4K, trạng thái AI/cặp ảnh, kèm preset nhanh và chip xóa lọc 1 click.
    - **7 kiểu sắp xếp**: Mới nhất, Cũ nhất, Nặng nhất, Nhẹ nhất, **Nét nhất / Mờ nhất**, Tên A–Z.
    - **Dọn ảnh trùng & Gợi ý xóa an toàn**: so sánh song song bản nên giữ vs bản kém hơn (chênh lệch độ nét, độ phân giải, EXIF, xác minh **SHA-256**), tùy chỉnh độ nhạy (`Chặt` / `Cân bằng` / `Rộng`), mặc định cách ly vào `_Trash_TrungLap/` để **Khôi phục 1-click**, khóa bảo vệ luôn giữ ≥1 ảnh mỗi cụm và yêu cầu xác nhận 2 bước khi xóa vĩnh viễn.

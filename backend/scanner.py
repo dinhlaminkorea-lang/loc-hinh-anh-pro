@@ -28,6 +28,7 @@ from .camera_formats import (
     read_sony_xml_sidecar,
 )
 from .geocoder import reverse_geocode
+from .learning_memory import apply_learned_memory_to_items
 from .models import MediaItem, ScanResult, ScanSummary
 from .quality_dedup import (
     compute_dhash,
@@ -137,12 +138,13 @@ def apply_vision_record_to_item(item: MediaItem, rec: dict) -> None:
 
 
 def recompute_scan_summary(scan_result: ScanResult) -> None:
-    """Refresh mutable summary counters after Layer 2 vision indexing."""
+    """Refresh mutable summary counters after Layer 2 vision indexing or learning feedback."""
     items = scan_result.items
     s = scan_result.summary
     s.category_counts = dict(Counter(it.content_category for it in items).most_common())
     s.review_needed_count = sum(1 for it in items if it.review_needed)
     s.vision_analyzed_count = sum(1 for it in items if it.vision_analyzed)
+    s.learned_matched_count = sum(1 for it in items if it.learned_target_folder)
 
 BLOCKED_PREFIXES = (
     "/bin",
@@ -785,6 +787,9 @@ def scan_directory_stream(
             if vrec is not None:
                 apply_vision_record_to_item(it, vrec)
 
+    # Apply self-learned user corrections (dHash twin + Vietnamese token/OCR bigram overlap)
+    learned_matched_count = apply_learned_memory_to_items(items)
+
     # Sort newest first
     items.sort(key=lambda x: x.taken_at, reverse=True)
 
@@ -830,6 +835,7 @@ def scan_directory_stream(
         blurry_count=blurry_count,
         dark_count=dark_count,
         vision_analyzed_count=vision_analyzed_count,
+        learned_matched_count=learned_matched_count,
     )
 
     result = ScanResult(

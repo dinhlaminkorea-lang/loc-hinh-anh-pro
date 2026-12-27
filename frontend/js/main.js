@@ -1,6 +1,7 @@
 /**
- * Main UI controller for Lọc Hình Ảnh Pro v3.0 Studio
- * Integrates: GPU WAAPI flying animations (perf modes, tangent banking, ripples, mosaic fan),
+ * Main UI controller for Lọc Hình Ảnh Pro v4.0 Studio (AI Tự Học & Vision)
+ * Integrates: Always-on Gemini Vision (with 3-frame video storyboards), Self-Learning Memory ('AI tự học'),
+ * GPU WAAPI flying animations (perf modes, tangent banking, ripples, mosaic fan),
  * Multi-Facet Filter Drawer & 7 Sort Orders, Side-by-Side Duplicate Cleanup & _Trash_TrungLap Advisor,
  * Dark/Light Lightroom theme, opt-in SoundFX, Grid/Timeline/GPS-Map views, Drag & Drop + Multi-select,
  * Smart Rename, 2-level RAW/JPG split, Backup/Merge SHA-256 skip, User Rules, and CSV/HTML Export.
@@ -151,6 +152,11 @@ const state = {
     enabled: false,
     busy: false,
   },
+  learning: {
+    count: 0,
+    items: [],
+  },
+  lastMovedFolderByFile: {},
   proOptions: {
     isolateDuplicates: localStorage.getItem("lhap_isolate_dup") !== "0",
     splitRawJpg: localStorage.getItem("lhap_split_raw") === "1",
@@ -323,6 +329,14 @@ const els = {
   visionCacheText: document.getElementById("vision-cache-text"),
   btnVisionIndexModal: document.getElementById("btn-vision-index-modal"),
   btnVisionClearCache: document.getElementById("btn-vision-clear-cache"),
+  aiExamplePills: document.getElementById("ai-example-pills"),
+  btnAiChatClearInput: document.getElementById("btn-ai-chat-clear-input"),
+  learningStatusPill: document.getElementById("learning-status-pill"),
+  optAutoVision: document.getElementById("opt-auto-vision"),
+  proLearningCard: document.getElementById("pro-learning-card"),
+  learningCountBadge: document.getElementById("learning-count-badge"),
+  learningList: document.getElementById("learning-list"),
+  btnLearningClear: document.getElementById("btn-learning-clear"),
 };
 
 const choreographer = new FlightChoreographer(
@@ -350,16 +364,33 @@ const gridObserver = new IntersectionObserver(
   { root: els.sourceBody, rootMargin: "220px" }
 );
 
-function showToast(message, variant = "default") {
+function showToast(message, variant = "default", action = null) {
   const toast = document.createElement("div");
   toast.className = `toast ${variant}`;
-  toast.textContent = message;
-  els.toastContainer.appendChild(toast);
-  window.setTimeout(() => {
+  const textSpan = document.createElement("span");
+  textSpan.textContent = message;
+  toast.appendChild(textSpan);
+  const removeToast = () => {
     toast.style.opacity = "0";
-    toast.style.transition = "opacity 0.25s ease";
-    window.setTimeout(() => toast.remove(), 260);
-  }, 3800);
+    toast.style.transition = "opacity 0.22s ease";
+    window.setTimeout(() => toast.remove(), 240);
+  };
+  if (action && action.label && typeof action.onClick === "function") {
+    const actBtn = document.createElement("button");
+    actBtn.type = "button";
+    actBtn.className = "toast-action-btn";
+    actBtn.textContent = action.label;
+    actBtn.addEventListener("click", () => {
+      try {
+        action.onClick();
+      } finally {
+        removeToast();
+      }
+    });
+    toast.appendChild(actBtn);
+  }
+  els.toastContainer.appendChild(toast);
+  window.setTimeout(removeToast, action ? 6500 : 3800);
 }
 
 const folderPicker = new FolderPicker({
@@ -541,6 +572,27 @@ async function loadAndScan(path) {
     await requestPlan(state.strategyMode, state.dateGranularity);
     await refreshHistory();
     await refreshTrashStatusSilently();
+    syncVisionModeUI();
+
+    // Auto-run Layer 2 AI Vision on newly scanned unanalyzed files when configured
+    const st = state.vision.status;
+    const totalFiles = finalScan.summary?.total_files || 0;
+    const analyzedFiles = finalScan.summary?.vision_analyzed_count || 0;
+    if (
+      st?.configured &&
+      st?.auto_vision_on_scan !== false &&
+      totalFiles > 0 &&
+      analyzedFiles < totalFiles &&
+      !state.vision.busy
+    ) {
+      const scanIdSnap = finalScan.scan_id;
+      const limit = Number(st.auto_vision_limit || 40);
+      window.setTimeout(() => {
+        if (state.scan?.scan_id === scanIdSnap && !state.isSorting && !state.vision.busy) {
+          runVisionIndex(false, limit, true);
+        }
+      }, 180);
+    }
   } catch (err) {
     showToast(err.message || "Không thể quét thư mục.", "error");
     els.aiSummaryText.textContent = err.message || "Có lỗi xảy ra khi quét thư mục.";
@@ -799,7 +851,7 @@ function syncVisionModeUI() {
     }
     els.btnVisionMode.title = configured
       ? on
-        ? `Đang bật Lớp 2 AI Vision (${status.model}) — bấm để chuyển về Lớp 1 Offline`
+        ? `Đang bật Lớp 2 AI Vision (${status.model}) — bấm để tạm chuyển về Lớp 1 Offline`
         : `Đang dùng Lớp 1 Offline — bấm để bật Lớp 2 AI Vision (${status.model})`
       : "Chưa gắn Gemini API Key — bấm để cấu hình AI Lớp 2 nhìn nội dung ảnh thật";
   }
@@ -813,13 +865,33 @@ function syncVisionModeUI() {
   if (els.btnVisionIndex && els.visionIndexMeta) {
     const analyzed = state.scan?.summary?.vision_analyzed_count || 0;
     const total = state.scan?.summary?.total_files || 0;
-    if (total > 0 && analyzed > 0) {
+    const lblSpan = els.btnVisionIndex.querySelector("span");
+    if (total > 0 && analyzed >= total) {
+      els.btnVisionIndex.classList.add("all-done");
+      if (lblSpan) lblSpan.textContent = `AI đã nhìn ${analyzed}/${total}`;
+      els.visionIndexMeta.hidden = true;
+    } else if (total > 0 && analyzed > 0) {
+      els.btnVisionIndex.classList.remove("all-done");
+      if (lblSpan) lblSpan.textContent = `Nhìn tiếp (+${total - analyzed})`;
       els.visionIndexMeta.hidden = false;
       els.visionIndexMeta.textContent = `${analyzed}/${total}`;
     } else {
+      els.btnVisionIndex.classList.remove("all-done");
+      if (lblSpan) lblSpan.textContent = "Nhìn ảnh AI";
       els.visionIndexMeta.hidden = true;
     }
     els.btnVisionIndex.disabled = Boolean(state.isSorting || state.vision.busy || !state.scan);
+  }
+
+  if (els.learningStatusPill) {
+    const lc = state.learning.count || 0;
+    els.learningStatusPill.hidden = lc === 0;
+    els.learningStatusPill.textContent = `Đã học ${lc} gu`;
+  }
+
+  if (els.learningCountBadge) {
+    const lc = state.learning.count || 0;
+    els.learningCountBadge.textContent = `${lc} gu đã học`;
   }
 
   if (els.visionStatusBadge) {
@@ -847,6 +919,9 @@ function syncVisionModeUI() {
       els.optVisionMaxCandidates.value = mcVal;
     }
   }
+  if (els.optAutoVision && status) {
+    els.optAutoVision.checked = status.auto_vision_on_scan !== false;
+  }
   if (els.btnVisionClearKey) {
     els.btnVisionClearKey.disabled = !status?.has_key || status?.key_source === "env";
   }
@@ -857,8 +932,8 @@ async function refreshVisionStatus() {
     const st = await API.getVisionStatus();
     state.vision.status = st;
     if (st.configured) {
-      const pref = localStorage.getItem("lhap_vision_mode");
-      state.vision.enabled = pref !== "0";
+      // Always ON by default when configured; user can temporarily mute for this tab session
+      state.vision.enabled = sessionStorage.getItem("lhap_vision_off") !== "1";
     } else {
       state.vision.enabled = false;
     }
@@ -866,6 +941,134 @@ async function refreshVisionStatus() {
     return st;
   } catch (_) {
     return null;
+  }
+}
+
+async function refreshLearningMemory() {
+  try {
+    const res = await API.getLearningMemory();
+    state.learning.count = res.count || 0;
+    state.learning.items = res.items || [];
+    syncVisionModeUI();
+    renderLearningList();
+    return res;
+  } catch (_) {
+    return null;
+  }
+}
+
+function renderLearningList() {
+  if (!els.learningList) return;
+  const items = state.learning.items || [];
+  if (items.length === 0) {
+    els.learningList.innerHTML = `<div class="learning-empty-note">Chưa có gu nào được học. Khi bạn kéo hoặc chuyển ảnh sang thư mục khác, bấm nút <strong>Nhớ gu này</strong> trên thông báo để AI tự rút kinh nghiệm!</div>`;
+    return;
+  }
+  els.learningList.innerHTML = "";
+  for (const e of items) {
+    const row = document.createElement("div");
+    row.className = "learning-row";
+    const desc = e.caption_vi || (e.tags_vi || []).join(", ") || e.ocr_text || "Mẫu hình ảnh đã lưu";
+    const hitNote = e.hits >= 2 ? ` · ${e.hits}× xác nhận` : "";
+    const catNote = e.target_category ? ` · ${e.target_category}` : "";
+    row.innerHTML = `
+      <div class="learning-row-main">
+        <div class="learning-row-title">→ ${escapeHtml(e.target_folder)}</div>
+        <div class="learning-row-sub">${escapeHtml(desc)}${escapeHtml(catNote)}${escapeHtml(hitNote)}</div>
+      </div>
+      <button type="button" class="learning-del-btn" title="Xóa mẫu đã học này" aria-label="Xóa mẫu đã học">×</button>
+    `;
+    row.querySelector(".learning-del-btn").addEventListener("click", async () => {
+      try {
+        await API.deleteLearningEntry(e.id);
+        await refreshLearningMemory();
+        showToast(`Đã quên gu "${e.target_folder}".`);
+      } catch (err) {
+        showToast(err.message || "Không xóa được mẫu đã học.", "error");
+      }
+    });
+    els.learningList.appendChild(row);
+  }
+}
+
+async function teachAiFromMove(fileIds, targetFolder, targetCategory = "") {
+  if (!state.scan || !fileIds?.length || !targetFolder) return;
+  try {
+    const res = await API.recordLearningFeedback(
+      state.scan.scan_id,
+      fileIds,
+      targetFolder,
+      targetCategory
+    );
+    if (res.scan) {
+      state.scan = res.scan;
+      renderHeaderStats();
+    }
+    await refreshLearningMemory();
+    if (!state.aiChat.active) {
+      await requestPlan(state.strategyMode, state.dateGranularity);
+    } else {
+      renderCurrentView();
+    }
+    showToast(`AI đã nhớ gu → "${targetFolder}" (tổng ${res.total_memory} gu)!`, "success");
+  } catch (err) {
+    showToast(err.message || "Không thể lưu gu học cho AI.", "error");
+  }
+}
+
+const DEFAULT_CHAT_PILLS = [
+  { label: "Đồ ăn Sài Gòn T11", query: "lọc ảnh đồ ăn ở Sài Gòn tháng 11" },
+  { label: "Ly cà phê trên bàn", query: "lọc ảnh có ly cà phê đặt trên bàn gỗ" },
+  { label: "Sony Đà Lạt T8", query: "lọc ảnh Sony chụp ở Đà Lạt tháng 8" },
+];
+
+function saveRecentChatQuery(query) {
+  const clean = String(query || "").trim();
+  if (!clean) return;
+  try {
+    const existing = JSON.parse(localStorage.getItem("lhap_recent_queries") || "[]");
+    const list = Array.isArray(existing) ? existing.filter((x) => typeof x === "string" && x.trim()) : [];
+    const deduped = [clean, ...list.filter((q) => q.toLowerCase() !== clean.toLowerCase())].slice(0, 3);
+    localStorage.setItem("lhap_recent_queries", JSON.stringify(deduped));
+  } catch (_) {}
+  renderExamplePills();
+}
+
+function renderExamplePills() {
+  if (!els.aiExamplePills) return;
+  let pills = [];
+  try {
+    const recent = JSON.parse(localStorage.getItem("lhap_recent_queries") || "[]");
+    if (Array.isArray(recent)) {
+      for (const q of recent.slice(0, 2)) {
+        if (typeof q === "string" && q.trim()) {
+          const short = q.length > 24 ? `${q.slice(0, 22).trim()}…` : q;
+          pills.push({ label: short, query: q, isRecent: true });
+        }
+      }
+    }
+  } catch (_) {}
+  for (const def of DEFAULT_CHAT_PILLS) {
+    if (pills.length >= 3) break;
+    if (!pills.some((p) => p.query.toLowerCase() === def.query.toLowerCase())) {
+      pills.push(def);
+    }
+  }
+  els.aiExamplePills.innerHTML = "";
+  for (const p of pills) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "ai-example-pill";
+    btn.dataset.query = p.query;
+    btn.title = p.isRecent ? `Lệnh gần đây: ${p.query}` : p.query;
+    btn.textContent = p.label;
+    btn.addEventListener("click", () => {
+      if (state.isSorting) return;
+      els.aiChatInput.value = p.query;
+      if (els.btnAiChatClearInput) els.btnAiChatClearInput.hidden = false;
+      runAiChatFilter(p.query);
+    });
+    els.aiExamplePills.appendChild(btn);
   }
 }
 
@@ -880,19 +1083,24 @@ function mergeUpdatedScanItems(updatedItems, summary) {
   syncVisionModeUI();
 }
 
-async function runVisionIndex(force = false) {
+async function runVisionIndex(force = false, limit = null, silentAuto = false) {
   if (!state.scan || state.isSorting || state.vision.busy) return;
   if (!state.vision.status?.configured) {
-    showToast("Cần gắn Gemini API Key để chạy AI Nhìn ảnh (Lớp 2).");
-    await openProModal(true);
+    if (!silentAuto) {
+      showToast("Cần gắn Gemini API Key để chạy AI Nhìn ảnh (Lớp 2).");
+      await openProModal(true);
+    }
     return;
   }
 
   state.vision.busy = true;
   if (els.btnVisionIndex) els.btnVisionIndex.disabled = true;
   if (els.btnVisionIndexModal) els.btnVisionIndexModal.disabled = true;
-  closeModal("pro-modal");
-  els.aiSummaryText.textContent = "Đang khởi động AI Vision Lớp 2 (gửi thumbnail ≤384px, store=False)...";
+  if (!silentAuto) closeModal("pro-modal");
+  const prevSummary = els.aiSummaryText.textContent;
+  els.aiSummaryText.textContent = silentAuto
+    ? "AI Vision đang tự nhìn ảnh mới trong nền (store=False)..."
+    : "Đang khởi động AI Vision Lớp 2 (gửi thumbnail ≤384px / 3 khung video)...";
   try {
     let finalDone = null;
     await API.visionIndexStream(
@@ -901,31 +1109,45 @@ async function runVisionIndex(force = false) {
       state.vision.status?.model || null,
       (evt) => {
         if (evt.type === "start") {
-          els.aiSummaryText.textContent = `AI Vision (${evt.model}): đang nhìn ${evt.total_reps} ảnh đại diện (${evt.batches} lô)...`;
+          els.aiSummaryText.textContent = `AI Vision (${evt.model}): đang nhìn ${evt.total_reps} tệp đại diện (${evt.batches} lô)...`;
         } else if (evt.type === "progress") {
-          els.aiSummaryText.textContent = `AI Vision: đã nhìn ${evt.done}/${evt.total} ảnh đại diện (cập nhật ${evt.analyzed_members} tệp)...`;
+          els.aiSummaryText.textContent = `AI Vision: đã nhìn ${evt.done}/${evt.total} tệp đại diện (cập nhật ${evt.analyzed_members} tệp)...`;
         } else if (evt.type === "error") {
           throw new Error(evt.message);
         } else if (evt.type === "done") {
           finalDone = evt;
         }
-      }
+      },
+      limit
     );
     if (finalDone?.scan) {
       state.scan = finalDone.scan;
       renderHeaderStats();
-      await requestPlan(state.strategyMode, state.dateGranularity);
+      if (!state.aiChat.active) {
+        await requestPlan(state.strategyMode, state.dateGranularity);
+      } else {
+        renderCurrentView();
+        renderFoldersList();
+      }
       await refreshVisionStatus();
-      showToast(
-        finalDone.analyzed_count > 0
-          ? `AI Vision đã nhìn xong ${finalDone.analyzed_count} tệp và lưu cache SQLite!`
-          : "Tất cả ảnh/video trong thư mục này đã được AI nhìn và lưu cache rồi!",
-        "success"
-      );
+      const rem = finalDone.remaining_unanalyzed || 0;
+      const remTxt = rem > 0 ? ` · còn ${rem} ảnh chưa nhìn (bấm "Nhìn tiếp" khi cần)` : "";
+      if (finalDone.analyzed_count > 0) {
+        showToast(
+          `AI Vision đã nhìn xong ${finalDone.analyzed_count} tệp và lưu cache${remTxt}!`,
+          "success"
+        );
+      } else if (!silentAuto) {
+        showToast("Tất cả ảnh/video trong thư mục này đã được AI nhìn và lưu cache rồi!", "success");
+      }
     }
   } catch (err) {
-    showToast(err.message || "Lỗi khi chạy AI Vision.", "error");
-    els.aiSummaryText.textContent = err.message || "Không hoàn tất được AI Vision.";
+    if (silentAuto) {
+      els.aiSummaryText.textContent = prevSummary || "Đã quét xong thư mục.";
+    } else {
+      showToast(err.message || "Lỗi khi chạy AI Vision.", "error");
+      els.aiSummaryText.textContent = err.message || "Không hoàn tất được AI Vision.";
+    }
   } finally {
     state.vision.busy = false;
     if (els.btnVisionIndex) els.btnVisionIndex.disabled = false;
@@ -1055,6 +1277,7 @@ function applyAiChatResult(res) {
 
   if (els.foldersList) els.foldersList.scrollTop = 0;
   if (res.proposed_folder) {
+    saveRecentChatQuery(state.aiChat.query);
     const modeTag = res.vision_used ? `Lớp 2 (${res.vision_inspected_count} ảnh)` : `${res.elapsed_ms}ms`;
     showToast(`Trợ lý AI: tạo thư mục "${res.proposed_folder.name}" (${res.matched_count} tệp · ${modeTag})`, "success");
   } else if (res.relaxed_hint) {
@@ -1137,7 +1360,7 @@ async function runAiChatFilter(rawQuery, criteriaOverride = null) {
   } finally {
     state.vision.busy = false;
     els.btnAiChatSubmit.disabled = state.isSorting;
-    els.btnAiChatSubmit.textContent = "Lọc & Tạo thư mục";
+    els.btnAiChatSubmit.textContent = "Lọc AI";
     syncVisionModeUI();
   }
 }
@@ -1355,7 +1578,8 @@ function buildMediaCardElement(item) {
   const blurDesc = item.quality_flags?.includes("blurry") ? " · Hơi mờ" : "";
   const dupDesc = item.dup_group_id && !item.dup_keep_best ? " · Trùng/Burst" : "";
   const visDesc = item.vision_caption ? `\nAI Vision: ${item.vision_caption}` : "";
-  card.title = `${item.filename}${item.device_display ? " (" + item.device_display + ")" : ""}${pairDesc}${blurDesc}${dupDesc}${visDesc}\n${targetFolder ? "→ " + targetFolder.name : "Chưa chọn thư mục"}`;
+  const learnDesc = item.learned_reason ? `\n${item.learned_reason}` : "";
+  card.title = `${item.filename}${item.device_display ? " (" + item.device_display + ")" : ""}${pairDesc}${blurDesc}${dupDesc}${visDesc}${learnDesc}\n${targetFolder ? "→ " + targetFolder.name : "Chưa chọn thư mục"}`;
 
   const durText = item.media_type === "video" && item.duration_seconds ? formatDuration(item.duration_seconds) : "";
   const metaRight = item.city || getShortCategoryLabel(item.content_category);
@@ -1385,11 +1609,14 @@ function buildMediaCardElement(item) {
   const visionDot = item.vision_analyzed
     ? `<span class="media-vision-dot" title="Đã phân tích bằng AI Vision Lớp 2">AI</span>`
     : "";
+  const learnedDot = item.learned_target_folder
+    ? `<span class="media-learned-dot" title="${escapeHtml(item.learned_reason || "Đã học từ chỉnh sửa trước")}">Đã học</span>`
+    : "";
 
   card.innerHTML = `
     <img class="media-thumb" src="${escapeHtml(item.thumbnail_url)}" alt="${escapeHtml(item.filename)}" loading="lazy" draggable="false" />
     <div class="media-top-badges">
-      <span class="ext-badge">${escapeHtml(item.format_label)}${visionDot}</span>
+      <span class="ext-badge">${escapeHtml(item.format_label)}${visionDot}${learnedDot}</span>
       <div class="media-badge-right">${rightBadges.join("")}</div>
     </div>
     <div class="media-overlay">
@@ -1901,7 +2128,20 @@ function reassignMultipleToFolder(fileIds, newFolderId) {
   updateCenterHub();
 
   const targetName = state.plan.folders.find((f) => f.id === newFolderId)?.name || "";
-  showToast(`Đã chuyển ${moveSet.size} tệp sang "${targetName}"`, "success");
+  const movedIds = [...moveSet];
+  for (const mid of movedIds) {
+    state.lastMovedFolderByFile[mid] = targetName;
+  }
+  showToast(
+    `Đã chuyển ${moveSet.size} tệp sang "${targetName}"`,
+    "success",
+    targetName
+      ? {
+          label: "Nhớ gu này",
+          onClick: () => teachAiFromMove(movedIds, targetName),
+        }
+      : null
+  );
 }
 
 function reassignItemToFolder(fileId, newFolderId) {
@@ -2371,13 +2611,21 @@ async function openProModal(focusVision = false) {
     els.optRenameCustom.hidden = false;
   }
   updateRenamePreview();
-  await Promise.all([renderRulesList(), refreshCacheStats(), refreshVisionStatus()]);
+  await Promise.all([renderRulesList(), refreshCacheStats(), refreshVisionStatus(), refreshLearningMemory()]);
   els.proModal.hidden = false;
-  if (focusVision && els.proVisionCard) {
-    setTimeout(() => {
-      els.proVisionCard.scrollIntoView({ behavior: "smooth", block: "center" });
+  const bodyEl = els.proModal.querySelector(".pro-modal-body");
+  if (focusVision === "learning" && els.proLearningCard) {
+    requestAnimationFrame(() => {
+      if (bodyEl) bodyEl.scrollTop = bodyEl.scrollHeight;
+      els.proLearningCard.scrollIntoView({ behavior: "instant", block: "end" });
+    });
+  } else if (focusVision && els.proVisionCard) {
+    requestAnimationFrame(() => {
+      els.proVisionCard.scrollIntoView({ behavior: "instant", block: "center" });
       els.optVisionApiKey?.focus();
-    }, 60);
+    });
+  } else if (bodyEl) {
+    bodyEl.scrollTop = 0;
   }
 }
 
@@ -2414,9 +2662,28 @@ function openInspector(fileId) {
     els.inspectorFolderSelect.appendChild(opt);
   }
 
+  const oldLearnBtn = els.inspectorFolderSelect.parentElement?.querySelector(".inspector-learn-btn");
+  if (oldLearnBtn) oldLearnBtn.remove();
+  if (currentFld && els.inspectorFolderSelect.parentElement) {
+    const learnBtn = document.createElement("button");
+    learnBtn.type = "button";
+    learnBtn.className = "inspector-learn-btn";
+    learnBtn.textContent = `Dạy AI nhớ → "${currentFld.name}"`;
+    learnBtn.title = "Lưu mẫu hình ảnh (dHash) & từ khóa OCR để lần sau AI tự xếp đúng ngay";
+    learnBtn.addEventListener("click", async () => {
+      const selFld = (state.plan?.folders || []).find((f) => f.id === els.inspectorFolderSelect.value) || currentFld;
+      await teachAiFromMove([fileId], selFld.name);
+      openInspector(fileId);
+    });
+    els.inspectorFolderSelect.insertAdjacentElement("afterend", learnBtn);
+  }
+
   els.inspectorAiCat.textContent = item.content_category;
   els.inspectorAiConf.textContent = `${Math.round((item.content_confidence || 0.8) * 100)}%`;
   const reasonParts = [];
+  if (item.learned_reason) {
+    reasonParts.push(`★ ${item.learned_reason}`);
+  }
   if (item.vision_caption) {
     reasonParts.push(`👁 ${item.vision_caption}`);
   } else {
@@ -3021,15 +3288,18 @@ function bindEvents() {
     if (els.optVisionModel && els.optVisionMaxCandidates) {
       const nextModel = els.optVisionModel.value;
       const nextMax = Number(els.optVisionMaxCandidates.value || 80);
+      const nextAuto = els.optAutoVision ? els.optAutoVision.checked : true;
       if (
         !state.vision.status ||
         state.vision.status.model !== nextModel ||
-        state.vision.status.max_candidates !== nextMax
+        state.vision.status.max_candidates !== nextMax ||
+        Boolean(state.vision.status.auto_vision_on_scan) !== nextAuto
       ) {
         try {
           state.vision.status = await API.saveVisionConfig({
             model: nextModel,
             max_candidates: nextMax,
+            auto_vision_on_scan: nextAuto,
           });
           syncVisionModeUI();
         } catch (err) {
@@ -3123,6 +3393,9 @@ function bindEvents() {
 
   els.inspectorFolderSelect.addEventListener("change", () => {
     reassignItemToFolder(state.inspectedItemId, els.inspectorFolderSelect.value);
+    const btn = els.inspectorFolderSelect.parentElement?.querySelector(".inspector-learn-btn");
+    const selFld = (state.plan?.folders || []).find((f) => f.id === els.inspectorFolderSelect.value);
+    if (btn && selFld) btn.textContent = `Dạy AI nhớ → "${selFld.name}"`;
   });
 
   if (els.aiChatBar) {
@@ -3132,14 +3405,18 @@ function bindEvents() {
     });
   }
 
-  document.querySelectorAll(".ai-example-pill").forEach((pill) => {
-    pill.addEventListener("click", () => {
-      if (state.isSorting) return;
-      const q = pill.dataset.query || "";
-      els.aiChatInput.value = q;
-      runAiChatFilter(q);
+  if (els.aiChatInput && els.btnAiChatClearInput) {
+    els.aiChatInput.addEventListener("input", () => {
+      els.btnAiChatClearInput.hidden = !els.aiChatInput.value.trim();
     });
-  });
+    els.btnAiChatClearInput.addEventListener("click", () => {
+      els.aiChatInput.value = "";
+      els.btnAiChatClearInput.hidden = true;
+      els.aiChatInput.focus();
+    });
+  }
+
+  renderExamplePills();
 
   if (els.btnAiChatScope) {
     els.btnAiChatScope.addEventListener("click", () => {
@@ -3154,6 +3431,24 @@ function bindEvents() {
     els.btnAiChatClear.addEventListener("click", () => {
       if (state.isSorting) return;
       clearAiChatFilter();
+      if (els.btnAiChatClearInput) els.btnAiChatClearInput.hidden = true;
+    });
+  }
+
+  if (els.learningStatusPill) {
+    els.learningStatusPill.addEventListener("click", () => openProModal("learning"));
+  }
+
+  if (els.btnLearningClear) {
+    els.btnLearningClear.addEventListener("click", async () => {
+      try {
+        const res = await API.clearLearningMemory();
+        await refreshLearningMemory();
+        if (state.currentPath) await loadAndScan(state.currentPath);
+        showToast(`Đã đặt lại trí nhớ AI (${res.removed || 0} mẫu).`);
+      } catch (err) {
+        showToast(err.message || "Không thể đặt lại trí nhớ AI.", "error");
+      }
     });
   }
 
@@ -3166,12 +3461,12 @@ function bindEvents() {
         return;
       }
       state.vision.enabled = !state.vision.enabled;
-      localStorage.setItem("lhap_vision_mode", state.vision.enabled ? "1" : "0");
+      sessionStorage.setItem("lhap_vision_off", state.vision.enabled ? "0" : "1");
       syncVisionModeUI();
       showToast(
         state.vision.enabled
           ? `Đã bật Lớp 2 · AI Vision (${state.vision.status.model})`
-          : "Đã chuyển về Lớp 1 · Offline tiếng Việt",
+          : "Tạm chuyển về Lớp 1 · Offline trong phiên này",
         "success"
       );
     });
@@ -3197,10 +3492,11 @@ function bindEvents() {
           api_key: apiKey,
           model: els.optVisionModel?.value || null,
           max_candidates: Number(els.optVisionMaxCandidates?.value || 80),
+          auto_vision_on_scan: els.optAutoVision ? els.optAutoVision.checked : true,
         });
         state.vision.status = st;
         state.vision.enabled = Boolean(st.configured);
-        localStorage.setItem("lhap_vision_mode", state.vision.enabled ? "1" : "0");
+        sessionStorage.setItem("lhap_vision_off", "0");
         els.optVisionApiKey.value = "";
         syncVisionModeUI();
         showToast(`Đã lưu Gemini API Key (${st.key_masked}) & bật AI Lớp 2!`, "success");
@@ -3216,7 +3512,7 @@ function bindEvents() {
         const st = await API.saveVisionConfig({ clear_key: true });
         state.vision.status = st;
         state.vision.enabled = false;
-        localStorage.setItem("lhap_vision_mode", "0");
+        sessionStorage.setItem("lhap_vision_off", "1");
         syncVisionModeUI();
         showToast("Đã xóa Gemini API Key khỏi máy.");
       } catch (err) {
@@ -3246,7 +3542,7 @@ async function init() {
   choreographer.setPerfMode(state.proOptions.animMode);
   updateSoundIcon();
   bindEvents();
-  await Promise.all([renderRulesList(), refreshVisionStatus()]);
+  await Promise.all([renderRulesList(), refreshVisionStatus(), refreshLearningMemory()]);
   try {
     const drives = await API.getDrives();
     await loadAndScan(drives.default_path);

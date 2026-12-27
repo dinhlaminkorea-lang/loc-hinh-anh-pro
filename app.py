@@ -1,4 +1,4 @@
-"""FastAPI server and desktop launcher for Lọc Hình Ảnh Pro v3.1."""
+"""FastAPI server and desktop launcher for Lọc Hình Ảnh Pro v4.0."""
 
 from __future__ import annotations
 
@@ -23,12 +23,21 @@ from backend.dup_cleaner import (
     empty_trash,
     restore_trash_batch,
 )
+from backend.learning_memory import (
+    apply_learned_memory_to_items,
+    clear_learning_entries,
+    count_learning_entries,
+    delete_learning_entry,
+    list_learning_entries,
+    record_correction,
+)
 from backend.models import (
     AuditRequest,
     CachePruneRequest,
     CreateRuleRequest,
     DuplicateCleanupRequest,
     EmptyTrashRequest,
+    LearnFeedbackRequest,
     NLFilterRequest,
     OrganizeRequest,
     RefileRequest,
@@ -67,6 +76,7 @@ from backend.scanner import (
     get_cache_stats,
     is_safe_workspace_path,
     prune_thumbnail_cache,
+    recompute_scan_summary,
     scan_directory,
     scan_directory_stream,
 )
@@ -81,7 +91,7 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="Lọc Hình Ảnh Pro", version="3.2.0", lifespan=lifespan)
+app = FastAPI(title="Lọc Hình Ảnh Pro", version="4.0.0", lifespan=lifespan)
 
 
 def _count_direct_media(folder: Path) -> int:
@@ -182,7 +192,7 @@ def _discover_drives() -> list[dict]:
 def health() -> dict:
     return {
         "status": "ok",
-        "version": "3.2.0",
+        "version": "4.0.0",
         "app": "Lọc Hình Ảnh Pro",
         "demo_path": str(DEMO_MEDIA_DIR.resolve()),
         "demo_ready": DEMO_MEDIA_DIR.exists() and any(DEMO_MEDIA_DIR.iterdir()),
@@ -342,6 +352,8 @@ def api_vision_config(req: VisionConfigRequest) -> dict:
             model=req.model,
             batch_size=req.batch_size,
             max_candidates=req.max_candidates,
+            auto_vision_on_scan=req.auto_vision_on_scan,
+            auto_vision_limit=req.auto_vision_limit,
             clear_key=req.clear_key,
         )
     except ValueError as exc:
@@ -359,10 +371,52 @@ def api_vision_index_stream(req: VisionIndexRequest) -> StreamingResponse:
     if not scan_result:
         raise HTTPException(status_code=404, detail="Phiên quét không tồn tại hoặc đã hết hạn.")
     return StreamingResponse(
-        index_scan_vision_stream(scan_result, force=req.force, model_override=req.model),
+        index_scan_vision_stream(scan_result, force=req.force, model_override=req.model, limit=req.limit),
         media_type="application/x-ndjson",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+@app.get("/api/learning/memory")
+def api_learning_memory() -> dict:
+    return {"count": count_learning_entries(), "items": list_learning_entries()}
+
+
+@app.post("/api/learning/feedback")
+def api_learning_feedback(req: LearnFeedbackRequest) -> dict:
+    scan_result = SCANS.get(req.scan_id)
+    if not scan_result:
+        raise HTTPException(status_code=404, detail="Phiên quét không tồn tại hoặc đã hết hạn.")
+    wanted = set(req.file_ids or [])
+    matched_items = [it for it in scan_result.items if it.id in wanted]
+    if not matched_items:
+        raise HTTPException(status_code=400, detail="Không tìm thấy ảnh/video nào để dạy AI.")
+    try:
+        learned = 0
+        for it in matched_items:
+            record_correction(it, req.target_folder, req.target_category)
+            learned += 1
+        apply_learned_memory_to_items(scan_result.items)
+        recompute_scan_summary(scan_result)
+        return {
+            "learned_count": learned,
+            "total_memory": count_learning_entries(),
+            "scan": scan_result.model_dump(mode="json"),
+        }
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.delete("/api/learning/memory/{entry_id}")
+def api_learning_delete(entry_id: str) -> dict:
+    ok = delete_learning_entry(entry_id)
+    return {"deleted": ok, "count": count_learning_entries()}
+
+
+@app.post("/api/learning/memory/clear")
+def api_learning_clear() -> dict:
+    removed = clear_learning_entries()
+    return {"removed": removed, "count": 0}
 
 
 @app.post("/api/chat-filter/vision/stream")

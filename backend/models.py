@@ -1,4 +1,4 @@
-"""Pydantic v2 data models for Lọc Hình Ảnh Pro v3.2."""
+"""Pydantic v2 data models for Lọc Hình Ảnh Pro v4.0."""
 
 from __future__ import annotations
 
@@ -75,6 +75,9 @@ class MediaItem(BaseModel):
     vision_ocr: str = ""
     vision_model: str = ""
     vision_match_reason: str = ""
+    # v4.0 Self-Learning Memory fields
+    learned_target_folder: str = ""
+    learned_reason: str = ""
 
 
 class ScanSummary(BaseModel):
@@ -102,6 +105,7 @@ class ScanSummary(BaseModel):
     blurry_count: int = 0
     dark_count: int = 0
     vision_analyzed_count: int = 0
+    learned_matched_count: int = 0
 
 
 class ScanRequest(BaseModel):
@@ -368,6 +372,8 @@ class VisionConfigRequest(BaseModel):
     model: Optional[str] = None
     batch_size: Optional[int] = None
     max_candidates: Optional[int] = None
+    auto_vision_on_scan: Optional[bool] = None
+    auto_vision_limit: Optional[int] = None
     clear_key: bool = False
 
 
@@ -375,6 +381,7 @@ class VisionIndexRequest(BaseModel):
     scan_id: str
     force: bool = False
     model: Optional[str] = None
+    limit: Optional[int] = None
 
 
 class VisionChatFilterRequest(BaseModel):
@@ -384,5 +391,13 @@ class VisionChatFilterRequest(BaseModel):
     folder_name_override: Optional[str] = None
     model: Optional[str] = None
     use_vision: bool = True
+
+
+class LearnFeedbackRequest(BaseModel):
+    scan_id: str
+    file_ids: list[str] = Field(default_factory=list)
+    target_folder: str
+    target_category: str = ""
+
 
 

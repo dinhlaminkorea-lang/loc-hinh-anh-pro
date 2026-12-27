@@ -1,9 +1,10 @@
-"""Layer 2 Real Visual Understanding Engine via Gemini Interactions API for Lọc Hình Ảnh Pro v3.2.
+"""Layer 2 Real Visual Understanding Engine via Gemini Interactions API for Lọc Hình Ảnh Pro v4.0.
 
 Privacy-first & cost-efficient:
-- Sends only downscaled <=384px JPEG thumbnails with store=False (never uploads original RAW/4K files).
+- Sends only downscaled <=384px JPEG thumbnails (or 3-frame video storyboards) with store=False.
 - Deduplicates locked RAW+JPG / Live Photo pairs (1 image sent per pair).
 - Persists every visual caption, category, tags, and OCR snippet in SQLite vision_cache (by cache_key & dHash).
+- Injects concise few-shot preferences learned from user corrections into Gemini Vision prompts.
 - Uses the modern Gemini Interactions API (client.interactions.create) with strict JSON schema output.
 """
 
@@ -24,6 +25,7 @@ from typing import Callable, Iterator, Optional
 from PIL import Image
 
 from .cache_db import clear_vision_cache, count_vision_rows, put_vision_batch
+from .learning_memory import apply_learned_memory_to_items, build_few_shot_memory_prompt
 from .models import (
     MediaItem,
     NLCriteriaChip,
@@ -145,6 +147,8 @@ def load_vision_config() -> dict:
         "model": DEFAULT_VISION_MODEL,
         "batch_size": DEFAULT_BATCH_SIZE,
         "max_candidates": DEFAULT_MAX_CANDIDATES,
+        "auto_vision_on_scan": True,
+        "auto_vision_limit": 40,
     }
     if VISION_CONFIG_FILE.exists():
         try:
@@ -157,6 +161,10 @@ def load_vision_config() -> dict:
                 cfg["batch_size"] = max(1, min(16, bs))
                 mc = int(raw.get("max_candidates") or DEFAULT_MAX_CANDIDATES)
                 cfg["max_candidates"] = max(10, min(500, mc))
+                if "auto_vision_on_scan" in raw:
+                    cfg["auto_vision_on_scan"] = bool(raw.get("auto_vision_on_scan"))
+                if raw.get("auto_vision_limit") is not None:
+                    cfg["auto_vision_limit"] = max(10, min(200, int(raw.get("auto_vision_limit"))))
         except Exception:
             pass
     return cfg
@@ -167,6 +175,8 @@ def save_vision_config(
     model: Optional[str] = None,
     batch_size: Optional[int] = None,
     max_candidates: Optional[int] = None,
+    auto_vision_on_scan: Optional[bool] = None,
+    auto_vision_limit: Optional[int] = None,
     clear_key: bool = False,
 ) -> dict:
     cfg = load_vision_config()
@@ -183,6 +193,10 @@ def save_vision_config(
         cfg["batch_size"] = max(1, min(16, int(batch_size)))
     if max_candidates is not None:
         cfg["max_candidates"] = max(10, min(500, int(max_candidates)))
+    if auto_vision_on_scan is not None:
+        cfg["auto_vision_on_scan"] = bool(auto_vision_on_scan)
+    if auto_vision_limit is not None:
+        cfg["auto_vision_limit"] = max(10, min(200, int(auto_vision_limit)))
 
     APP_DATA_DIR.mkdir(parents=True, exist_ok=True)
     VISION_CONFIG_FILE.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -195,7 +209,7 @@ def save_vision_config(
 
 def resolve_api_key() -> tuple[str, str]:
     """Return (api_key, source) where source is 'env', 'config', or ''."""
-    for env_name in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):
+    for env_name in ("GEMINI_VISION_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"):
         val = (os.environ.get(env_name) or "").strip()
         if val:
             return val, "env"
@@ -227,6 +241,8 @@ def get_vision_status() -> dict:
         "allowed_models": list(ALLOWED_VISION_MODELS),
         "batch_size": cfg["batch_size"],
         "max_candidates": cfg["max_candidates"],
+        "auto_vision_on_scan": cfg["auto_vision_on_scan"],
+        "auto_vision_limit": cfg["auto_vision_limit"],
         "cache_rows": count_vision_rows(),
     }
 
@@ -271,16 +287,33 @@ def _call_interactions_json(
     input_blocks: list[dict],
     schema: dict,
 ) -> dict:
-    interaction = client.interactions.create(
-        model=model,
-        store=False,
-        input=input_blocks,
-        response_format={
-            "type": "text",
-            "mime_type": "application/json",
-            "schema": schema,
-        },
-    )
+    last_exc: Optional[Exception] = None
+    interaction = None
+    for attempt in range(3):
+        try:
+            interaction = client.interactions.create(
+                model=model,
+                store=False,
+                input=input_blocks,
+                response_format={
+                    "type": "text",
+                    "mime_type": "application/json",
+                    "schema": schema,
+                },
+            )
+            break
+        except Exception as exc:
+            last_exc = exc
+            low = str(exc).lower()
+            is_transient = any(
+                tok in low for tok in ("429", "quota", "rate", "resource_exhausted", "temporarily unavailable")
+            )
+            if is_transient and attempt < 2:
+                time.sleep(1.2 if attempt == 0 else 2.5)
+                continue
+            raise
+    if interaction is None and last_exc is not None:
+        raise last_exc
     raw_text = _strip_json_fences(getattr(interaction, "output_text", "") or "")
     if not raw_text:
         return {}
@@ -316,6 +349,88 @@ def _load_thumbnail_b64(item: MediaItem, max_side: int = 384) -> Optional[str]:
             return base64.b64encode(buf.getvalue()).decode("ascii")
     except Exception:
         return None
+
+
+def _load_video_storyboard_b64(item: MediaItem) -> Optional[str]:
+    """Decode up to 3 representative keyframes (15%, 50%, 82%) and stitch horizontally for accurate video AI Vision."""
+    if item.media_type != "video":
+        return None
+    src = FILE_INDEX.get(item.id)
+    if not src or not src.exists():
+        return None
+    try:
+        import av
+
+        frames: list[Image.Image] = []
+        with av.open(str(src)) as container:
+            vstream = next((s for s in container.streams if s.type == "video"), None)
+            if vstream is None:
+                return None
+            dur_s = 0.0
+            if vstream.duration is not None and vstream.time_base is not None:
+                dur_s = float(vstream.duration * vstream.time_base)
+            elif container.duration is not None:
+                dur_s = float(container.duration) / float(av.time_base)
+            if dur_s < 1.5:
+                return None
+
+            vstream.codec_context.skip_frame = "NONKEY"
+            time_base = vstream.time_base
+            if time_base is None or float(time_base) <= 0:
+                return None
+
+            target_h = 180
+            max_w = 210
+            seen_pts: set[int] = set()
+            for ratio in (0.15, 0.50, 0.82):
+                target_t = dur_s * ratio
+                target_pts = int(target_t / float(time_base))
+                try:
+                    container.seek(target_pts, stream=vstream, any_frame=False, backward=True)
+                except Exception:
+                    continue
+                for frame in container.decode(vstream):
+                    if frame.pts is not None and frame.pts in seen_pts:
+                        break
+                    if frame.pts is not None:
+                        seen_pts.add(frame.pts)
+                    rgb = frame.to_image().convert("RGB")
+                    w, h = rgb.size
+                    if h > 0 and w > 0:
+                        scale = min(target_h / h, max_w / w)
+                        nw = max(1, int(round(w * scale)))
+                        nh = max(1, int(round(h * scale)))
+                        rgb = rgb.resize((nw, nh), Image.Resampling.LANCZOS)
+                        frames.append(rgb)
+                    break
+
+        if len(frames) < 2:
+            return None
+
+        gap = 2
+        total_w = sum(f.size[0] for f in frames) + gap * (len(frames) - 1)
+        canvas_h = max(f.size[1] for f in frames)
+        strip = Image.new("RGB", (total_w, canvas_h), (24, 24, 27))
+        x = 0
+        for f in frames:
+            y = (canvas_h - f.size[1]) // 2
+            strip.paste(f, (x, y))
+            x += f.size[0] + gap
+
+        buf = io.BytesIO()
+        strip.save(buf, format="JPEG", quality=78, optimize=True)
+        return base64.b64encode(buf.getvalue()).decode("ascii")
+    except Exception:
+        return None
+
+
+def _load_visual_payload_b64(item: MediaItem, max_side: int = 384) -> tuple[Optional[str], bool]:
+    """Return (jpeg_b64, is_storyboard). Videos prefer 3-frame storyboard with fallback to single thumbnail."""
+    if item.media_type == "video":
+        sb = _load_video_storyboard_b64(item)
+        if sb:
+            return sb, True
+    return _load_thumbnail_b64(item, max_side=max_side), False
 
 
 def _dedupe_by_pair(items: list[MediaItem]) -> tuple[list[MediaItem], dict[str, list[MediaItem]]]:
@@ -396,7 +511,19 @@ def _persist_and_hydrate(
     return companions
 
 
-def _build_index_input(batch: list[tuple[MediaItem, str]]) -> list[dict]:
+def _unpack_batch_entry(entry: tuple) -> tuple[MediaItem, str, bool]:
+    if len(entry) >= 3:
+        return entry[0], entry[1], bool(entry[2])
+    return entry[0], entry[1], False
+
+
+def _build_index_input(batch: list[tuple]) -> list[dict]:
+    mem_prompt = build_few_shot_memory_prompt()
+    mem_section = (
+        f"\nSổ tay gu phân loại đã học từ người dùng (ưu tiên tuân theo):\n{mem_prompt}\n"
+        if mem_prompt
+        else ""
+    )
     blocks: list[dict] = [
         {
             "type": "text",
@@ -408,12 +535,17 @@ def _build_index_input(batch: list[tuple[MediaItem, str]]) -> list[dict]:
                 "- `confidence`: 0.0–1.0.\n"
                 "- `caption_vi`: mô tả ngắn gọn 1 câu tiếng Việt tự nhiên những gì thấy trong ảnh (món ăn, cảnh vật, hành động, vật thể, màu sắc, bối cảnh).\n"
                 "- `tags_vi`: 3–8 từ khóa tiếng Việt ngắn gọn (có dấu) phục vụ tìm kiếm.\n"
-                "- `ocr_text`: chữ/số nổi bật đọc được trên ảnh (nếu có hóa đơn, màn hình, biển hiệu), ngược lại để rỗng.\n"
+                "- `ocr_text`: chữ/số nổi bật đọc được trên ảnh (nếu có hóa đơn, phiếu lương, màn hình, biển hiệu), ngược lại để rỗng.\n"
+                f"{mem_section}"
             ),
         }
     ]
-    for it, b64 in batch:
-        kind_lbl = "video keyframe" if it.media_type == "video" else "ảnh"
+    for raw_entry in batch:
+        it, b64, is_sb = _unpack_batch_entry(raw_entry)
+        if it.media_type == "video":
+            kind_lbl = "video — ghép 3 khung hình Đầu/Giữa/Cuối" if is_sb else "video keyframe"
+        else:
+            kind_lbl = "ảnh"
         blocks.append({"type": "text", "text": f"ITEM_ID={it.id} ({kind_lbl})"})
         blocks.append(
             {
@@ -426,7 +558,13 @@ def _build_index_input(batch: list[tuple[MediaItem, str]]) -> list[dict]:
     return blocks
 
 
-def _build_chat_match_input(visual_prompt: str, batch: list[tuple[MediaItem, str]]) -> list[dict]:
+def _build_chat_match_input(visual_prompt: str, batch: list[tuple]) -> list[dict]:
+    mem_prompt = build_few_shot_memory_prompt()
+    mem_section = (
+        f"\nSổ tay gu phân loại đã học từ người dùng (ưu tiên tuân theo):\n{mem_prompt}\n"
+        if mem_prompt
+        else ""
+    )
     blocks: list[dict] = [
         {
             "type": "text",
@@ -440,11 +578,16 @@ def _build_chat_match_input(visual_prompt: str, batch: list[tuple[MediaItem, str
                 "- `match_reason_vi`: lý do ngắn 1 câu tiếng Việt (vì sao khớp hoặc không khớp).\n"
                 "- Đồng thời điền `category`, `confidence`, `caption_vi`, `tags_vi` (3–8 từ), `ocr_text` để lưu cache.\n"
                 "- `suggested_folder_name`: gợi ý 1 tên thư mục tiếng Việt ngắn gọn (2–5 từ, không dấu gạch chéo) mô tả nhóm ảnh này."
+                f"{mem_section}"
             ),
         }
     ]
-    for it, b64 in batch:
-        kind_lbl = "video keyframe" if it.media_type == "video" else "ảnh"
+    for raw_entry in batch:
+        it, b64, is_sb = _unpack_batch_entry(raw_entry)
+        if it.media_type == "video":
+            kind_lbl = "video — ghép 3 khung hình Đầu/Giữa/Cuối" if is_sb else "video keyframe"
+        else:
+            kind_lbl = "ảnh"
         blocks.append({"type": "text", "text": f"ITEM_ID={it.id} ({kind_lbl})"})
         blocks.append(
             {
@@ -465,6 +608,7 @@ def index_scan_vision_stream(
     scan_result: ScanResult,
     force: bool = False,
     model_override: Optional[str] = None,
+    limit: Optional[int] = None,
     client_factory: Optional[Callable[[str], object]] = None,
 ) -> Iterator[str]:
     """Stream NDJSON progress while indexing real visual content of scan_result into SQLite vision_cache."""
@@ -501,14 +645,22 @@ def index_scan_vision_stream(
 
     target_items = scan_result.items if force else [it for it in scan_result.items if not it.vision_analyzed]
     reps, rep_map = _dedupe_by_pair(target_items)
-    encoded: list[tuple[MediaItem, str]] = []
-    for rep in reps:
-        b64 = _load_thumbnail_b64(rep, max_side=384)
+    if limit is not None and limit > 0:
+        selected_reps = reps[:limit]
+        remaining_unanalyzed = max(0, len(reps) - len(selected_reps))
+    else:
+        selected_reps = reps
+        remaining_unanalyzed = 0
+
+    encoded: list[tuple[MediaItem, str, bool]] = []
+    for rep in selected_reps:
+        b64, is_sb = _load_visual_payload_b64(rep, max_side=384)
         if b64:
-            encoded.append((rep, b64))
+            encoded.append((rep, b64, is_sb))
 
     total_reps = len(encoded)
     if total_reps == 0:
+        apply_learned_memory_to_items(scan_result.items)
         recompute_scan_summary(scan_result)
         yield json.dumps(
             {
@@ -516,6 +668,7 @@ def index_scan_vision_stream(
                 "model": model,
                 "analyzed_count": 0,
                 "total_reps": 0,
+                "remaining_unanalyzed": remaining_unanalyzed,
                 "cache_rows": count_vision_rows(),
                 "scan": scan_result.model_dump(mode="json"),
             },
@@ -530,11 +683,12 @@ def index_scan_vision_stream(
             "model": model,
             "total_reps": total_reps,
             "batches": len(batches),
+            "remaining_unanalyzed": remaining_unanalyzed,
         },
         ensure_ascii=False,
     ) + "\n"
 
-    def _run_batch(batch: list[tuple[MediaItem, str]]) -> dict:
+    def _run_batch(batch: list[tuple[MediaItem, str, bool]]) -> dict:
         blocks = _build_index_input(batch)
         return _call_interactions_json(client, model, blocks, _INDEX_BATCH_SCHEMA)
 
@@ -544,7 +698,7 @@ def index_scan_vision_stream(
 
     try:
         if len(batches) >= 2:
-            workers = min(3, len(batches))
+            workers = min(2, len(batches))
             with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
                 future_to_batch = {pool.submit(_run_batch, b): b for b in batches}
                 for fut in concurrent.futures.as_completed(future_to_batch):
@@ -555,7 +709,7 @@ def index_scan_vision_stream(
                         for e in (payload.get("items") or [])
                         if isinstance(e, dict) and e.get("id")
                     }
-                    for rep, _b64 in batch:
+                    for rep, _b64, _is_sb in batch:
                         entry = by_id.get(rep.id)
                         if entry:
                             updated = _persist_and_hydrate(rep, rep_map.get(rep.id, [rep]), model, entry)
@@ -579,7 +733,7 @@ def index_scan_vision_stream(
                 for e in (payload.get("items") or [])
                 if isinstance(e, dict) and e.get("id")
             }
-            for rep, _b64 in batch:
+            for rep, _b64, _is_sb in batch:
                 entry = by_id.get(rep.id)
                 if entry:
                     updated = _persist_and_hydrate(rep, rep_map.get(rep.id, [rep]), model, entry)
@@ -601,6 +755,7 @@ def index_scan_vision_stream(
         yield json.dumps({"type": "error", "code": "api_error", "message": err_msg}, ensure_ascii=False) + "\n"
         return
 
+    apply_learned_memory_to_items(scan_result.items)
     recompute_scan_summary(scan_result)
     yield json.dumps(
         {
@@ -608,6 +763,7 @@ def index_scan_vision_stream(
             "model": model,
             "analyzed_count": analyzed_members,
             "total_reps": total_reps,
+            "remaining_unanalyzed": remaining_unanalyzed,
             "cache_rows": count_vision_rows(),
             "errors": errors,
             "scan": scan_result.model_dump(mode="json"),
@@ -722,11 +878,11 @@ def run_vision_chat_filter_stream(
     truncated_count = max(0, len(reps) - max_candidates)
     selected_reps = reps[:max_candidates]
 
-    encoded: list[tuple[MediaItem, str]] = []
+    encoded: list[tuple[MediaItem, str, bool]] = []
     for rep in selected_reps:
-        b64 = _load_thumbnail_b64(rep, max_side=384)
+        b64, is_sb = _load_visual_payload_b64(rep, max_side=384)
         if b64:
-            encoded.append((rep, b64))
+            encoded.append((rep, b64, is_sb))
 
     batches = _chunk_list(encoded, batch_size)
     yield json.dumps(
@@ -760,7 +916,7 @@ def run_vision_chat_filter_stream(
                 for e in (payload.get("items") or [])
                 if isinstance(e, dict) and e.get("id")
             }
-            for rep, _b64 in batch:
+            for rep, _b64, _is_sb in batch:
                 entry = by_id.get(rep.id)
                 companions = rep_map.get(rep.id, [rep])
                 if entry:
@@ -793,6 +949,7 @@ def run_vision_chat_filter_stream(
         yield json.dumps({"type": "error", "code": "api_error", "message": err_msg}, ensure_ascii=False) + "\n"
         return
 
+    apply_learned_memory_to_items(scan_result.items)
     recompute_scan_summary(scan_result)
 
     # Preserve original scan order

@@ -643,6 +643,33 @@ def build_suggestion_plan(
             "#0F766E",
         ))
 
+    # Apply self-learned AI preferences ('AI tự học từ chỉnh sửa trước') after explicit rules
+    learned_buckets: dict[str, list[MediaItem]] = defaultdict(list)
+    if mode in ("smart", "content"):
+        rem_after_learn: list[MediaItem] = []
+        for rep, members in units:
+            target = (rep.learned_target_folder or "").strip()
+            if not target:
+                for m in members:
+                    if (m.learned_target_folder or "").strip():
+                        target = m.learned_target_folder.strip()
+                        break
+            if target:
+                clean_target = _clean_name_for_check(target)
+                learned_buckets[clean_target].extend(members)
+            else:
+                rem_after_learn.extend(members)
+        if learned_buckets:
+            for l_folder, l_items in sorted(learned_buckets.items(), key=lambda kv: -len(kv[1])):
+                raw_groups.append((
+                    l_folder,
+                    f"AI tự học theo thói quen sắp xếp của bạn ({len(l_items)} tệp)",
+                    "learned",
+                    l_items,
+                    "#2A6F4E",
+                ))
+            units = _make_atomic_units(rem_after_learn)
+
     if mode == "smart":
         assigned_units: set[int] = set()
 

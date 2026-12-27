@@ -153,24 +153,25 @@ button {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 14px;
-  padding: 10px 14px;
+  gap: 10px;
+  padding: 7px 14px;
   background: var(--bg-surface);
   border: 1px solid var(--border-hairline);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-xs);
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
 }
 
 .brand-cluster {
   display: flex;
   align-items: center;
   gap: 10px;
+  flex-shrink: 0;
 }
 
 .brand-emblem {
-  width: 38px;
-  height: 38px;
+  width: 36px;
+  height: 36px;
   border-radius: 10px;
   background: var(--bg-subtle);
   display: grid;
@@ -179,46 +180,50 @@ button {
 }
 
 .brand-emblem svg {
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
 }
 
 .brand-copy h1 {
   margin: 0;
-  font-size: 16px;
+  font-size: 15.5px;
   font-weight: 800;
   letter-spacing: -0.02em;
   line-height: 1.15;
+  white-space: nowrap;
 }
 
 .brand-subtitle {
   margin: 1px 0 0;
-  font-size: 11.5px;
+  font-size: 11px;
   color: var(--ink-muted);
   font-weight: 500;
+  white-space: nowrap;
 }
 
 .header-folder-bar {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
   flex: 1;
-  min-width: 280px;
+  min-width: 0;
   justify-content: center;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
 }
 
 .folder-pill-btn {
   display: inline-flex;
   align-items: center;
-  gap: 9px;
-  padding: 6px 12px;
+  gap: 8px;
+  padding: 4px 10px;
   border-radius: var(--radius-md);
   background: var(--bg-subtle);
   border: 1px solid var(--border-hairline);
   color: var(--ink);
   transition: background 0.16s ease, border-color 0.16s ease, transform 0.12s ease;
-  max-width: 380px;
+  max-width: 260px;
+  flex-shrink: 1;
+  min-width: 0;
 }
 
 .folder-pill-btn:hover {
@@ -234,41 +239,46 @@ button {
 }
 
 .folder-pill-label {
-  font-size: 10px;
+  font-size: 9.5px;
   font-weight: 600;
   color: var(--ink-muted);
   line-height: 1.1;
+  white-space: nowrap;
 }
 
 .folder-pill-path {
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
-  max-width: 240px;
+  max-width: 155px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .folder-pill-action {
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 700;
   color: var(--accent);
   background: var(--bg-surface);
-  padding: 3px 8px;
+  padding: 2px 7px;
   border-radius: 7px;
   border: 1px solid var(--border-hairline);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .header-stats {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  font-size: 12.5px;
+  gap: 6px;
+  font-size: 11.5px;
   color: var(--ink-muted);
-  padding: 5px 10px;
+  padding: 4px 10px;
   background: var(--bg-canvas);
   border-radius: 9px;
   border: 1px solid var(--border-hairline);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .stat-chip strong {
@@ -523,8 +533,8 @@ button {
 .ai-insight-bar {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 4px 10px;
+  gap: 7px;
+  padding: 5px 10px;
   min-height: 30px;
   border-radius: 9px;
   background: var(--bg-canvas);
@@ -545,29 +555,30 @@ button {
 
 .insight-text {
   margin: 0;
-  font-size: 12.5px;
+  font-size: 11.6px;
+  line-height: 1.3;
   font-weight: 500;
   color: var(--ink);
-  flex: 1;
-  min-width: 220px;
+  flex: 1 1 280px;
+  min-width: 260px;
 }
 
 .format-chips {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   flex-wrap: wrap;
 }
 
 .fmt-mini-chip {
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 500;
   color: var(--ink-secondary);
   background: var(--bg-surface);
   border: 1px solid var(--border-hairline);
-  border-radius: 6px;
-  padding: 2px 6px;
+  border-radius: 5px;
+  padding: 1px 5px;
 }
 
 /* Main 3-Zone Spatial Studio Stage */
@@ -3975,3 +3986,280 @@ button {
   color: #fdba74;
   border-color: rgba(251, 146, 60, 0.35);
 }
+
+/* =====================================================================
+   v4.0 Self-Learning Memory ('AI Tự Học') & Studio UI Polish
+   ===================================================================== */
+.ai-chat-clear-input-btn {
+  border: none;
+  background: transparent;
+  color: var(--ink-muted);
+  width: 22px;
+  height: 22px;
+  border-radius: 99px;
+  display: inline-grid;
+  place-items: center;
+  font-size: 15px;
+  line-height: 1;
+  padding: 0;
+  flex-shrink: 0;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.ai-chat-clear-input-btn:hover {
+  background: var(--bg-hover);
+  color: var(--ink);
+}
+
+.ai-chat-mode-btn.vision-on::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 99px;
+  background: #fde68a;
+  box-shadow: 0 0 0 2px rgba(253, 230, 138, 0.28);
+  flex-shrink: 0;
+}
+
+.vision-index-btn.all-done {
+  background: var(--sage-soft);
+  border-color: rgba(42, 111, 78, 0.35);
+  color: var(--sage);
+}
+
+.vision-index-btn.all-done:hover:not(:disabled) {
+  background: var(--sage);
+  color: #ffffff;
+  border-color: var(--sage);
+}
+
+.learning-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid rgba(42, 111, 78, 0.35);
+  background: var(--sage-soft);
+  color: var(--sage);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 3px 9px;
+  border-radius: 99px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.learning-status-pill:hover {
+  background: var(--sage);
+  color: #ffffff;
+}
+
+.ai-insight-bar.ai-chat-active .learning-status-pill {
+  display: none !important;
+}
+
+.media-learned-dot {
+  display: inline-flex;
+  align-items: center;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--sage);
+  color: #ffffff;
+  margin-left: 3px;
+  vertical-align: middle;
+}
+
+.media-overlay {
+  background: linear-gradient(
+    to top,
+    rgba(20, 20, 23, 0.88) 0%,
+    rgba(20, 20, 23, 0.52) 56%,
+    rgba(20, 20, 23, 0) 100%
+  );
+}
+
+.toast {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.toast-action-btn {
+  border: 1px solid rgba(255, 255, 255, 0.42);
+  background: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 4px 9px;
+  border-radius: 7px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background 0.14s ease;
+}
+
+.toast-action-btn:hover {
+  background: rgba(255, 255, 255, 0.28);
+}
+
+.inspector-learn-btn {
+  margin-top: 7px;
+  width: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(42, 111, 78, 0.4);
+  background: var(--sage-soft);
+  color: var(--sage);
+  font-size: 12px;
+  font-weight: 700;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.inspector-learn-btn:hover {
+  background: var(--sage);
+  color: #ffffff;
+}
+
+.learning-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 180px;
+  overflow-y: auto;
+  margin-top: 6px;
+}
+
+.learning-empty-note {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--bg-canvas);
+  border: 1px dashed var(--border-strong);
+}
+
+.learning-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-hairline);
+}
+
+.learning-row-main {
+  min-width: 0;
+  flex: 1;
+}
+
+.learning-row-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.learning-row-sub {
+  font-size: 11px;
+  color: var(--ink-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin-top: 1px;
+}
+
+.learning-del-btn {
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  color: var(--ink-muted);
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  display: inline-grid;
+  place-items: center;
+  font-size: 14px;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.learning-del-btn:hover {
+  border-color: #b91c1c;
+  color: #b91c1c;
+  background: rgba(185, 28, 28, 0.08);
+}
+
+/* Dark theme overrides for v4.0 */
+[data-theme="dark"] .vision-index-btn.all-done {
+  background: rgba(42, 111, 78, 0.24);
+  color: #86efac;
+  border-color: rgba(134, 239, 172, 0.34);
+}
+
+[data-theme="dark"] .vision-index-btn.all-done:hover:not(:disabled) {
+  background: var(--sage);
+  color: #ffffff;
+}
+
+[data-theme="dark"] .learning-status-pill {
+  background: rgba(42, 111, 78, 0.22);
+  color: #86efac;
+  border-color: rgba(134, 239, 172, 0.32);
+}
+
+[data-theme="dark"] .learning-status-pill:hover {
+  background: var(--sage);
+  color: #ffffff;
+}
+
+[data-theme="dark"] .inspector-learn-btn {
+  background: rgba(42, 111, 78, 0.22);
+  color: #86efac;
+  border-color: rgba(134, 239, 172, 0.34);
+}
+
+[data-theme="dark"] .inspector-learn-btn:hover {
+  background: var(--sage);
+  color: #ffffff;
+}
+
+[data-theme="dark"] .learning-row {
+  background: #1b1b20;
+  border-color: #2f2f37;
+}
+
+[data-theme="dark"] .learning-empty-note {
+  background: #1b1b20;
+  border-color: #3a3a44;
+}
+
+[data-theme="dark"] .learning-del-btn {
+  background: #25252b;
+  border-color: #3a3a44;
+  color: #d4d4d8;
+}
+
+[data-theme="dark"] .learning-del-btn:hover {
+  color: #fca5a5;
+  border-color: rgba(248, 113, 113, 0.45);
+  background: rgba(185, 28, 28, 0.18);
+}
+
+[data-theme="dark"] .ai-chat-clear-input-btn:hover {
+  background: #2a2a32;
+  color: #f4f4f5;
+}
+

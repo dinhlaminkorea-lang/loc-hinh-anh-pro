@@ -6,6 +6,7 @@ import json
 import sqlite3
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Optional
 
@@ -47,6 +48,26 @@ def _connect(db_path: Optional[Path] = None) -> sqlite3.Connection:
         """
     )
     conn.execute("CREATE INDEX IF NOT EXISTS idx_vision_dhash ON vision_cache(dhash)")
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS learning_memory (
+            id TEXT PRIMARY KEY,
+            dhash TEXT NOT NULL DEFAULT '',
+            source_category TEXT NOT NULL DEFAULT '',
+            target_folder TEXT NOT NULL,
+            target_category TEXT NOT NULL DEFAULT '',
+            caption_vi TEXT NOT NULL DEFAULT '',
+            tags_json TEXT NOT NULL DEFAULT '[]',
+            ocr_text TEXT NOT NULL DEFAULT '',
+            camera_model TEXT NOT NULL DEFAULT '',
+            city TEXT NOT NULL DEFAULT '',
+            ext TEXT NOT NULL DEFAULT '',
+            hits INTEGER NOT NULL DEFAULT 1,
+            updated_at REAL NOT NULL
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_learn_dhash ON learning_memory(dhash)")
     return conn
 
 
@@ -263,5 +284,162 @@ def clear_vision_cache(db_path: Optional[Path] = None) -> int:
             cur = conn.execute("DELETE FROM vision_cache")
             conn.commit()
             return int(cur.rowcount or 0)
+        finally:
+            conn.close()
+
+
+def _row_to_learning_dict(row: tuple) -> dict:
+    (
+        entry_id, dhash, source_category, target_folder, target_category,
+        caption_vi, tags_json, ocr_text, camera_model, city, ext, hits, updated_at,
+    ) = row
+    try:
+        tags = json.loads(tags_json) if tags_json else []
+        if not isinstance(tags, list):
+            tags = []
+    except Exception:
+        tags = []
+    return {
+        "id": entry_id,
+        "dhash": dhash or "",
+        "source_category": source_category or "",
+        "target_folder": target_folder or "",
+        "target_category": target_category or "",
+        "caption_vi": caption_vi or "",
+        "tags_vi": [str(t) for t in tags if t],
+        "ocr_text": ocr_text or "",
+        "camera_model": camera_model or "",
+        "city": city or "",
+        "ext": ext or "",
+        "hits": int(hits or 1),
+        "updated_at": float(updated_at or 0.0),
+    }
+
+
+def upsert_learning_entry(entry: dict, db_path: Optional[Path] = None) -> dict:
+    """Insert or update a learned preference row (incrementing hits on duplicate dHash or caption+folder)."""
+    now = time.time()
+    dhash = str(entry.get("dhash") or "").strip()
+    source_category = str(entry.get("source_category") or "").strip()
+    target_folder = str(entry.get("target_folder") or "").strip()
+    target_category = str(entry.get("target_category") or "").strip()
+    caption_vi = str(entry.get("caption_vi") or "").strip()[:300]
+    tags_vi = [str(t).strip() for t in (entry.get("tags_vi") or []) if str(t).strip()][:12]
+    tags_json = json.dumps(tags_vi, ensure_ascii=False)
+    ocr_text = str(entry.get("ocr_text") or "").strip()[:300]
+    camera_model = str(entry.get("camera_model") or "").strip()
+    city = str(entry.get("city") or "").strip()
+    ext = str(entry.get("ext") or "").strip()
+
+    with _DB_LOCK:
+        conn = _connect(db_path)
+        try:
+            existing = None
+            if dhash:
+                existing = conn.execute(
+                    "SELECT id, hits FROM learning_memory WHERE dhash = ? LIMIT 1",
+                    (dhash,),
+                ).fetchone()
+            if existing is None and caption_vi:
+                existing = conn.execute(
+                    "SELECT id, hits FROM learning_memory WHERE target_folder = ? AND caption_vi = ? LIMIT 1",
+                    (target_folder, caption_vi),
+                ).fetchone()
+
+            if existing is not None:
+                entry_id = existing[0]
+                new_hits = int(existing[1] or 1) + 1
+                conn.execute(
+                    """
+                    UPDATE learning_memory
+                    SET dhash = ?, source_category = ?, target_folder = ?, target_category = ?,
+                        caption_vi = ?, tags_json = ?, ocr_text = ?, camera_model = ?,
+                        city = ?, ext = ?, hits = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        dhash, source_category, target_folder, target_category,
+                        caption_vi, tags_json, ocr_text, camera_model,
+                        city, ext, new_hits, now, entry_id,
+                    ),
+                )
+            else:
+                entry_id = f"lrn_{uuid.uuid4().hex[:8]}"
+                new_hits = 1
+                conn.execute(
+                    """
+                    INSERT INTO learning_memory (
+                        id, dhash, source_category, target_folder, target_category,
+                        caption_vi, tags_json, ocr_text, camera_model, city, ext, hits, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        entry_id, dhash, source_category, target_folder, target_category,
+                        caption_vi, tags_json, ocr_text, camera_model, city, ext, new_hits, now,
+                    ),
+                )
+            conn.commit()
+            row = conn.execute(
+                "SELECT id, dhash, source_category, target_folder, target_category, caption_vi, tags_json, ocr_text, camera_model, city, ext, hits, updated_at FROM learning_memory WHERE id = ?",
+                (entry_id,),
+            ).fetchone()
+            return _row_to_learning_dict(row)
+        finally:
+            conn.close()
+
+
+def list_learning_entries(limit: int = 100, db_path: Optional[Path] = None) -> list[dict]:
+    """Return learned preferences ordered by hits DESC, updated_at DESC."""
+    lim = max(1, min(500, int(limit or 100)))
+    with _DB_LOCK:
+        conn = _connect(db_path)
+        try:
+            rows = conn.execute(
+                """
+                SELECT id, dhash, source_category, target_folder, target_category,
+                       caption_vi, tags_json, ocr_text, camera_model, city, ext, hits, updated_at
+                FROM learning_memory
+                ORDER BY hits DESC, updated_at DESC
+                LIMIT ?
+                """,
+                (lim,),
+            ).fetchall()
+            return [_row_to_learning_dict(r) for r in rows]
+        finally:
+            conn.close()
+
+
+def delete_learning_entry(entry_id: str, db_path: Optional[Path] = None) -> bool:
+    """Delete a single learned preference by id."""
+    with _DB_LOCK:
+        conn = _connect(db_path)
+        try:
+            cur = conn.execute("DELETE FROM learning_memory WHERE id = ?", (entry_id,))
+            conn.commit()
+            return bool(cur.rowcount and cur.rowcount > 0)
+        finally:
+            conn.close()
+
+
+def clear_learning_entries(db_path: Optional[Path] = None) -> int:
+    """Delete all rows from learning_memory and return deleted count."""
+    with _DB_LOCK:
+        conn = _connect(db_path)
+        try:
+            cur = conn.execute("DELETE FROM learning_memory")
+            conn.commit()
+            return int(cur.rowcount or 0)
+        finally:
+            conn.close()
+
+
+def count_learning_entries(db_path: Optional[Path] = None) -> int:
+    """Return total rows stored in learning_memory."""
+    with _DB_LOCK:
+        conn = _connect(db_path)
+        try:
+            row = conn.execute("SELECT COUNT(*) FROM learning_memory").fetchone()
+            return int(row[0]) if row else 0
         finally:
             conn.close()

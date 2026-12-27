@@ -3,10 +3,10 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Lọc Hình Ảnh Pro — Phân loại Ảnh &amp; Video AI</title>
+  <title>Lọc Hình Ảnh Pro v4.0 — AI Tự Học &amp; Vision Studio</title>
   <meta
     name="description"
-    content="Phần mềm phân loại hình ảnh và video tốc độ cao, tối ưu cho Sony Alpha (ARW/XAVC XML) và iPhone (HEIC/Live Photo), kèm phát hiện trùng/burst, kiểm tra chống nhầm và kiểm chứng SHA-256."
+    content="Phần mềm phân loại hình ảnh và video tốc độ cao, tối ưu cho Sony Alpha (ARW/XAVC XML) và iPhone (HEIC/Live Photo), tích hợp AI Vision nhìn ảnh thật, tự học gu phân loại và kiểm chứng SHA-256."
   />
   <link
     rel="icon"
@@ -43,7 +43,7 @@
         </div>
         <div class="brand-copy">
           <h1>Lọc Hình Ảnh Pro</h1>
-          <p class="brand-subtitle">Sony · iPhone · v3.2 AI Vision</p>
+          <p class="brand-subtitle">Sony · iPhone · v4.0 AI Tự Học</p>
         </div>
       </div>
 
@@ -121,22 +121,22 @@
       <div class="stepper-row">
         <div class="step-item active" data-step="1">
           <span class="step-num">1</span>
-          <span class="step-text">Quét đa luồng</span>
+          <span class="step-text">Chọn thư mục</span>
         </div>
         <span class="step-line"></span>
         <div class="step-item active" data-step="2">
           <span class="step-num">2</span>
-          <span class="step-text">AI gợi ý &amp; Kiểm tra</span>
+          <span class="step-text">AI xem &amp; gợi ý</span>
         </div>
         <span class="step-line"></span>
         <div class="step-item" data-step="3">
           <span class="step-num">3</span>
-          <span class="step-text">Phân loại bay vào thư mục</span>
+          <span class="step-text">Xếp vào thư mục</span>
         </div>
         <span class="step-line"></span>
         <div class="step-item" data-step="4">
           <span class="step-num">4</span>
-          <span class="step-text">Kiểm chứng &amp; An toàn</span>
+          <span class="step-text">Kiểm chứng</span>
         </div>
       </div>
 
@@ -217,12 +217,13 @@
           placeholder="Nhắn để lọc ảnh… VD: lọc ảnh đồ ăn được chụp ở sài gòn ngày 1/1"
           aria-label="Lệnh chat lọc ảnh bằng tiếng Việt"
         />
-        <div class="ai-example-pills" aria-label="Câu lệnh mẫu">
+        <button id="btn-ai-chat-clear-input" class="ai-chat-clear-input-btn" type="button" hidden title="Xóa nội dung" aria-label="Xóa lệnh chat">×</button>
+        <div id="ai-example-pills" class="ai-example-pills" aria-label="Câu lệnh mẫu">
           <button type="button" class="ai-example-pill" data-query="lọc ảnh đồ ăn ở Sài Gòn tháng 11">Đồ ăn Sài Gòn T11</button>
           <button type="button" class="ai-example-pill" data-query="lọc ảnh có ly cà phê đặt trên bàn gỗ">Ly cà phê trên bàn</button>
           <button type="button" class="ai-example-pill" data-query="lọc ảnh Sony chụp ở Đà Lạt tháng 8">Sony Đà Lạt T8</button>
         </div>
-        <button id="btn-ai-chat-submit" class="ai-chat-submit" type="submit">Lọc &amp; Tạo thư mục</button>
+        <button id="btn-ai-chat-submit" class="ai-chat-submit" type="submit">Lọc AI</button>
       </form>
 
       <div id="ai-insight-bar" class="ai-insight-bar" aria-live="polite">
@@ -234,11 +235,12 @@
           <button id="btn-ai-chat-scope" class="ai-scope-btn active" type="button" title="Bật để chỉ chạy phân loại cho thư mục AI vừa tạo">Chỉ chạy nhóm này</button>
           <button id="btn-ai-chat-clear" class="ai-clear-btn" type="button">Thoát lọc AI</button>
         </div>
-        <button id="btn-vision-index" class="vision-index-btn" type="button" title="Chạy Lớp 2 AI Vision (Gemini) đọc nội dung thật cả thư mục & lưu cache">
+        <button id="learning-status-pill" class="learning-status-pill" type="button" hidden title="Xem &amp; quản lý các gu sắp xếp AI đã học từ bạn">Đã học 0 gu</button>
+        <button id="btn-vision-index" class="vision-index-btn" type="button" title="Chạy Lớp 2 AI Vision (Gemini) đọc nội dung thật cả thư mục &amp; lưu cache">
           <span>Nhìn ảnh AI</span>
           <span id="vision-index-meta" class="vision-index-meta" hidden></span>
         </button>
-        <button id="btn-open-dedup" class="dedup-cta-btn" type="button" hidden title="So sánh song song ảnh trùng & gợi ý xóa an toàn">
+        <button id="btn-open-dedup" class="dedup-cta-btn" type="button" hidden title="So sánh song song ảnh trùng &amp; gợi ý xóa an toàn">
           <span>Dọn trùng</span>
           <span id="dedup-cta-meta" class="dedup-cta-meta"></span>
         </button>
@@ -308,7 +310,7 @@
               </label>
               <label class="recursive-toggle" title="Quét cả các tệp bên trong thư mục con">
                 <input id="toggle-recursive" type="checkbox" />
-                <span>Sâu</span>
+                <span>Thư mục con</span>
               </label>
             </div>
           </div>
@@ -791,6 +793,23 @@
               <button id="btn-vision-index-modal" class="subtle-action-btn" type="button">Quét nhìn thư mục hiện tại</button>
               <button id="btn-vision-clear-cache" class="subtle-action-btn" type="button">Xóa cache AI</button>
             </div>
+          </div>
+          <label class="pro-check-row" style="margin-top:8px">
+            <input id="opt-auto-vision" type="checkbox" checked />
+            <span>
+              <strong>Tự động AI nhìn ảnh mới khi mở thư mục</strong>
+              <small>Chỉ phân tích tối đa 40 ảnh đại diện mới mỗi lần (dùng cache SQLite, không tốn lại lượt cũ)</small>
+            </span>
+          </label>
+        </div>
+
+        <div id="pro-learning-card" class="pro-card">
+          <h4>6. Trí nhớ AI tự học (Càng dùng càng thông minh) <span id="learning-count-badge" class="vision-status-badge ok">0 gu đã học</span></h4>
+          <p class="vision-privacy-note">Mỗi khi bạn chuyển ảnh vào thư mục khác và bấm <strong>Nhớ gu này</strong>, AI sẽ lưu mẫu hình ảnh (dHash) và từ khóa OCR để lần sau tự xếp đúng ngay.</p>
+          <div id="learning-list" class="learning-list"></div>
+          <div class="vision-actions-row">
+            <span class="vision-cache-text">Ưu tiên áp dụng trước phân loại thường &amp; nhúng vào lệnh Gemini Vision</span>
+            <button id="btn-learning-clear" class="subtle-action-btn" type="button">Đặt lại trí nhớ AI</button>
           </div>
         </div>
       </div>

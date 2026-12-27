@@ -535,6 +535,7 @@ class TestLocHinhAnhProV30(unittest.TestCase):
             tp = Path(tmp)
             orig_dir = vision_ai.APP_DATA_DIR
             orig_file = vision_ai.VISION_CONFIG_FILE
+            orig_v_key = os.environ.pop("GEMINI_VISION_KEY", None)
             orig_g_key = os.environ.pop("GEMINI_API_KEY", None)
             orig_gg_key = os.environ.pop("GOOGLE_API_KEY", None)
             vision_ai.APP_DATA_DIR = tp
@@ -569,6 +570,8 @@ class TestLocHinhAnhProV30(unittest.TestCase):
             finally:
                 vision_ai.APP_DATA_DIR = orig_dir
                 vision_ai.VISION_CONFIG_FILE = orig_file
+                if orig_v_key is not None:
+                    os.environ["GEMINI_VISION_KEY"] = orig_v_key
                 if orig_g_key is not None:
                     os.environ["GEMINI_API_KEY"] = orig_g_key
                 if orig_gg_key is not None:
@@ -851,6 +854,157 @@ class TestLocHinhAnhProV30(unittest.TestCase):
                 "IMG_BLIND.JPG", ".jpg", "image", 1600, 1066, True, "", "", f_real
             )
             self.assertNotEqual(cat_r, "Tài liệu & Hóa đơn", asset_name)
+
+    def test_v40_learning_memory_dhash_tags_fewshot_and_video_storyboard(self) -> None:
+        from types import SimpleNamespace
+        from backend import cache_db, learning_memory, vision_ai
+        from backend.ai_classifier import build_suggestion_plan
+        from backend.models import MediaItem, ScanResult, ScanSummary
+
+        # 1. Default auto_vision_on_scan is True with limit 40
+        with tempfile.TemporaryDirectory() as tmp:
+            tp = Path(tmp)
+            orig_cache_db = cache_db.CACHE_DB_PATH
+            orig_dir = vision_ai.APP_DATA_DIR
+            orig_file = vision_ai.VISION_CONFIG_FILE
+            cache_db.CACHE_DB_PATH = tp / "v4_cache.sqlite"
+            vision_ai.APP_DATA_DIR = tp
+            vision_ai.VISION_CONFIG_FILE = tp / "vision_config.json"
+            try:
+                cfg = vision_ai.load_vision_config()
+                self.assertTrue(cfg["auto_vision_on_scan"])
+                self.assertEqual(cfg["auto_vision_limit"], 40)
+
+                # 2. Record a user correction on a payslip item
+                src_item = MediaItem(
+                    id="f_pay_1",
+                    filename="IMG_1001.JPG",
+                    path=str(tp / "IMG_1001.JPG"),
+                    relative_path="IMG_1001.JPG",
+                    media_type="image",
+                    ext=".jpg",
+                    format_label="JPG",
+                    size_bytes=500000,
+                    taken_at="2026-12-01T10:00:00+00:00",
+                    width=1600,
+                    height=1200,
+                    content_category="Phong cảnh & Du lịch",
+                    content_confidence=0.65,
+                    dhash="aabbccddeeff0011",
+                    vision_analyzed=True,
+                    vision_caption="Phiếu lương tháng 11 công ty ABC",
+                    vision_tags=["phiếu lương", "chứng từ"],
+                    vision_ocr="PHIEU LUONG THANG 11",
+                    thumbnail_url="/api/thumbnail/f_pay_1",
+                    media_url="/api/media/f_pay_1",
+                )
+                saved = learning_memory.record_correction(src_item, "Giấy tờ lương")
+                self.assertEqual(saved["target_folder"], "Giấy tờ lương")
+                self.assertEqual(saved["target_category"], "Tài liệu & Hóa đơn")
+                self.assertEqual(learning_memory.count_learning_entries(), 1)
+
+                # 3. Match future items by (a) dHash Hamming <= 8 and (b) Vietnamese OCR/tag bigram overlap
+                twin_dhash = MediaItem(
+                    id="f_pay_2",
+                    filename="DSC09999.JPG",
+                    path=str(tp / "DSC09999.JPG"),
+                    relative_path="DSC09999.JPG",
+                    media_type="image",
+                    ext=".jpg",
+                    format_label="JPG",
+                    size_bytes=500000,
+                    taken_at="2026-12-02T10:00:00+00:00",
+                    width=1600,
+                    height=1200,
+                    content_category="Đồ họa & Khác",
+                    content_confidence=0.55,
+                    dhash="aabbccddeeff0013",  # Hamming distance = 1
+                    review_needed=True,
+                    review_reason="Độ tin cậy thấp",
+                    thumbnail_url="/api/thumbnail/f_pay_2",
+                    media_url="/api/media/f_pay_2",
+                )
+                bigram_item = MediaItem(
+                    id="f_pay_3",
+                    filename="IMG_2026_12_new.JPG",
+                    path=str(tp / "IMG_2026_12_new.JPG"),
+                    relative_path="IMG_2026_12_new.JPG",
+                    media_type="image",
+                    ext=".jpg",
+                    format_label="JPG",
+                    size_bytes=500000,
+                    taken_at="2026-12-03T10:00:00+00:00",
+                    width=1600,
+                    height=1200,
+                    content_category="Đồ họa & Khác",
+                    content_confidence=0.55,
+                    dhash="0011223344556677",
+                    vision_caption="Ảnh chụp bảng số liệu phiếu lương",
+                    vision_ocr="Tong thu nhap",
+                    thumbnail_url="/api/thumbnail/f_pay_3",
+                    media_url="/api/media/f_pay_3",
+                )
+                matched = learning_memory.apply_learned_memory_to_items([twin_dhash, bigram_item])
+                self.assertEqual(matched, 2)
+                self.assertEqual(twin_dhash.learned_target_folder, "Giấy tờ lương")
+                self.assertEqual(twin_dhash.content_category, "Tài liệu & Hóa đơn")
+                self.assertFalse(twin_dhash.review_needed)
+                self.assertEqual(bigram_item.learned_target_folder, "Giấy tờ lương")
+
+                # 4. Planner routes learned items into dedicated 'learned' bucket
+                scan_fake = ScanResult(
+                    scan_id="scan_v4_test",
+                    root_path=str(tp),
+                    recursive=False,
+                    scanned_at="2026-12-03T10:00:00+00:00",
+                    items=[twin_dhash, bigram_item],
+                    summary=ScanSummary(total_files=2, image_count=2, learned_matched_count=2),
+                )
+                plan = build_suggestion_plan(scan_fake, mode="smart")
+                learned_folder = next((f for f in plan.folders if f.name == "Giấy tờ lương"), None)
+                self.assertIsNotNone(learned_folder)
+                self.assertEqual(learned_folder.category_type, "learned")
+                self.assertEqual(set(learned_folder.file_ids), {"f_pay_2", "f_pay_3"})
+
+                # 5. Few-shot prompt contains learned preference and is injected into Gemini Vision prompt
+                fewshot = learning_memory.build_few_shot_memory_prompt()
+                self.assertIn("Giấy tờ lương", fewshot)
+                blocks = vision_ai._build_index_input([(twin_dhash, "ZmFrZQ==")])
+                self.assertIn("Sổ tay gu phân loại", blocks[0]["text"])
+                self.assertIn("Giấy tờ lương", blocks[0]["text"])
+
+                # 6. 3-frame video storyboard generation on real demo MP4
+                demo_scan = scan_directory(str(DEMO_MEDIA_DIR), recursive=False)
+                vid_item = next(
+                    (it for it in demo_scan.items if it.filename == "VID_20260815_DaLat_DoiThong.mp4"),
+                    None,
+                )
+                self.assertIsNotNone(vid_item)
+                sb_b64 = vision_ai._load_video_storyboard_b64(vid_item)
+                if sb_b64 is not None:
+                    self.assertTrue(len(sb_b64) > 200)
+                payload_b64, _is_sb = vision_ai._load_visual_payload_b64(vid_item)
+                self.assertTrue(payload_b64 and len(payload_b64) > 200)
+
+                # 7. index_scan_vision_stream respects limit and emits remaining_unanalyzed
+                def _fake_factory(_k):
+                    def _create(**kwargs):
+                        return SimpleNamespace(output_text=json.dumps({"items": []}))
+                    return SimpleNamespace(interactions=SimpleNamespace(create=_create))
+
+                evts = [
+                    json.loads(line)
+                    for line in vision_ai.index_scan_vision_stream(
+                        demo_scan, force=True, limit=2, client_factory=_fake_factory
+                    )
+                ]
+                done_evt = next(e for e in evts if e["type"] == "done")
+                self.assertLessEqual(done_evt["total_reps"], 2)
+                self.assertGreater(done_evt["remaining_unanalyzed"], 0)
+            finally:
+                cache_db.CACHE_DB_PATH = orig_cache_db
+                vision_ai.APP_DATA_DIR = orig_dir
+                vision_ai.VISION_CONFIG_FILE = orig_file
 
 
 if __name__ == "__main__":

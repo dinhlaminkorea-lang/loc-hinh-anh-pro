@@ -126,10 +126,10 @@ const API = {
     return this.request("/api/vision/cache/clear", { method: "POST" });
   },
 
-  visionIndexStream(scanId, force, model, onEvent) {
+  visionIndexStream(scanId, force, model, onEvent, limit = null) {
     return this._readNdjson(
       "/api/vision/index/stream",
-      { scan_id: scanId, force, model: model || null },
+      { scan_id: scanId, force, model: model || null, limit },
       onEvent,
       "Lỗi quét AI nhìn ảnh"
     );
@@ -142,6 +142,32 @@ const API = {
       onEvent,
       "Lỗi lọc AI nhìn ảnh"
     );
+  },
+
+  getLearningMemory() {
+    return this.request("/api/learning/memory");
+  },
+
+  recordLearningFeedback(scanId, fileIds, targetFolder, targetCategory = "") {
+    return this.request("/api/learning/feedback", {
+      method: "POST",
+      body: JSON.stringify({
+        scan_id: scanId,
+        file_ids: fileIds,
+        target_folder: targetFolder,
+        target_category: targetCategory,
+      }),
+    });
+  },
+
+  deleteLearningEntry(entryId) {
+    return this.request(`/api/learning/memory/${encodeURIComponent(entryId)}`, {
+      method: "DELETE",
+    });
+  },
+
+  clearLearningMemory() {
+    return this.request("/api/learning/memory/clear", { method: "POST" });
   },
 
   audit(scanId, mode, folders) {
