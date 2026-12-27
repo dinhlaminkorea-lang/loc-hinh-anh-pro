@@ -1,0 +1,29 @@
+# Local runtime data, caches & secrets (NEVER commit!)
+.app_data/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+vision_config.json
+.env
+.env.*
+!.env.example
+
+# Generated demo media (auto-generated on startup from backend/assets/)
+demo_media/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.pytest_cache/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log
+.vscode/
+.idea/

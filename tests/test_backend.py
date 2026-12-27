@@ -1,0 +1,761 @@
+"""Comprehensive unit tests & large-file speed benchmark for Lọc Hình Ảnh Pro v2.1."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+from PIL import Image
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from backend import cache_db, dup_cleaner, organizer, quality_dedup, reporter, rules_store
+from backend.ai_classifier import build_audit_report, build_suggestion_plan
+from backend.geocoder import reverse_geocode
+from backend.models import HistoryEntry, OrganizeFolderSpec, OrganizeRequest
+from backend.sample_generator import DEMO_MEDIA_DIR, HEIF_AVAILABLE, ensure_demo_media
+from backend.scanner import (
+    THUMB_INDEX,
+    get_cache_stats,
+    is_safe_workspace_path,
+    prune_thumbnail_cache,
+    scan_directory,
+)
+
+
+class TestLocHinhAnhProV30(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cache_db.clear_cache()
+        ensure_demo_media(force_reset=True)
+        cls.demo_scan = scan_directory(str(DEMO_MEDIA_DIR), recursive=False)
+
+    def test_reverse_geocoder(self) -> None:
+        cases = [
+            (11.9404, 108.4583, "Đà Lạt"),
+            (10.2899, 103.9840, "Phú Quốc"),
+            (21.0285, 105.8542, "Hà Nội"),
+            (16.0544, 108.2022, "Đà Nẵng"),
+            (10.7769, 106.7009, "TP. Hồ Chí Minh"),
+            (35.6762, 139.6503, "Tokyo"),
+        ]
+        for lat, lon, expected_city in cases:
+            match = reverse_geocode(lat, lon)
+            self.assertIsNotNone(match)
+            self.assertEqual(match[1], expected_city)
+
+    def test_path_safety_and_sanitize(self) -> None:
+        self.assertFalse(is_safe_workspace_path(Path("/")))
+        self.assertFalse(is_safe_workspace_path(Path("/etc")))
+        self.assertTrue(is_safe_workspace_path(DEMO_MEDIA_DIR))
+        self.assertEqual(organizer.sanitize_folder_name("../../hack<>:\"/\\|?*test"), "hack test")
+        self.assertEqual(organizer.sanitize_folder_name("   ...  "), "Thư mục mới")
+
+    def test_demo_33_sony_iphone_banner_and_exact_plus_burst_dedup(self) -> None:
+        scan = self.demo_scan
+        self.assertEqual(scan.summary.total_files, 33)
+        self.assertEqual(scan.summary.image_count, 28)
+        self.assertEqual(scan.summary.video_count, 5)
+        self.assertGreaterEqual(scan.summary.paired_group_count, 2)
+        self.assertEqual(scan.summary.dup_group_count, 2)
+        self.assertEqual(scan.summary.dup_extra_count, 2)
+        self.assertEqual(scan.summary.dup_exact_count, 1)
+        self.assertGreater(scan.summary.dup_reclaimable_bytes, 0)
+
+        by_name = {it.filename: it for it in scan.items}
+
+        # Banner underscore regex fix
+        banner = by_name["Banner_SuKien_2026.webp"]
+        self.assertEqual(banner.content_category, "Đồ họa & Khác")
+        self.assertFalse(banner.review_needed)
+
+        # Sony .ARW binary TIFF/IFD check
+        arw = by_name["DSC08412_Sony_DaLat.ARW"]
+        self.assertEqual(arw.device_brand, "sony")
+        self.assertEqual(arw.device_display, "Sony A7 IV")
+        self.assertEqual(arw.lens_model, "FE 24-70mm F2.8 GM II")
+        self.assertEqual(arw.city, "Đà Lạt")
+        self.assertEqual((arw.width, arw.height), (7008, 4672))
+        self.assertEqual(arw.pair_kind, "raw_jpg")
+
+        # Exact SHA-256 copy ranking (non-copy name kept, copy flagged verified SHA-256)
+        pq_orig = by_name["IMG_20260520_PhuQuoc_BienChieu.jpg"]
+        pq_copy = by_name["IMG_20260520_PhuQuoc_BienChieu_Copy.jpg"]
+        self.assertEqual(pq_orig.dup_group_id, pq_copy.dup_group_id)
+        self.assertEqual(pq_orig.dup_kind, "exact")
+        self.assertTrue(pq_orig.dup_keep_best)
+        self.assertFalse(pq_copy.dup_keep_best)
+        self.assertTrue(pq_copy.dup_sha256_verified)
+        self.assertIn("SHA-256", pq_copy.dup_reason)
+
+        # Perceptual duplicate & burst sharpness ranking
+        sharp_orig = by_name["IMG_20260815_DaLat_DoiThong.jpeg"]
+        blur_dup = by_name["IMG_20260815_DaLat_DoiThong_Burst.jpg"]
+        self.assertIsNotNone(sharp_orig.dup_group_id)
+        self.assertEqual(sharp_orig.dup_group_id, blur_dup.dup_group_id)
+        self.assertTrue(sharp_orig.dup_keep_best)
+        self.assertFalse(blur_dup.dup_keep_best)
+        self.assertGreater(sharp_orig.sharpness_score, blur_dup.sharpness_score)
+        self.assertIn("blurry", blur_dup.quality_flags)
+        self.assertIn("kém nét", blur_dup.dup_reason)
+
+        # Ambiguous review item check
+        amb = by_name["Photo_ChuaRo_0912.jpg"]
+        self.assertTrue(amb.review_needed)
+        self.assertLess(amb.content_confidence, 0.80)
+
+        # Paired RAW+JPG must NEVER be marked duplicate of each other
+        arw_jpg = by_name["DSC08412_Sony_DaLat.JPG"]
+        self.assertTrue(arw.dup_keep_best)
+        self.assertTrue(arw_jpg.dup_keep_best)
+
+        # Every thumbnail exists
+        for it in scan.items:
+            tp = THUMB_INDEX.get(it.id)
+            self.assertIsNotNone(tp)
+            self.assertTrue(tp.exists())
+
+    def test_smart_plan_dedup_and_summary_review_count(self) -> None:
+        scan = self.demo_scan
+        plan = build_suggestion_plan(scan, mode="smart", isolate_duplicates=True)
+        names = [f.name for f in plan.folders]
+        print("\nV2.1 SMART FOLDERS:", names)
+        print("V2.1 SMART SUMMARY:", plan.ai_summary)
+        self.assertIn("Ảnh trùng & Burst", names)
+        self.assertIn("Cần kiểm tra lại", names)
+        self.assertIn(f"{scan.summary.review_needed_count} tệp cần duyệt", plan.ai_summary)
+        self.assertEqual(plan.total_assigned, scan.summary.total_files)
+
+        # Ensure pairs stay together across all modes
+        for mode in ("smart", "date", "location", "content"):
+            p = build_suggestion_plan(scan, mode=mode, isolate_duplicates=True)
+            specs = [OrganizeFolderSpec(id=f.id, name=f.name, file_ids=f.file_ids) for f in p.folders]
+            audit = build_audit_report(scan, specs, mode=mode)
+            self.assertEqual(audit.paired_groups_split, 0, f"Split pair in {mode}")
+
+    def test_user_rules_rename_2level_backup_export_and_undo(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            orig_org_dir = organizer.APP_DATA_DIR
+            orig_hist = organizer.HISTORY_FILE
+            orig_rules_dir = rules_store.APP_DATA_DIR
+            orig_rules_file = rules_store.RULES_FILE
+            orig_cache_db = cache_db.CACHE_DB_PATH
+
+            organizer.APP_DATA_DIR = tmp_path
+            organizer.HISTORY_FILE = tmp_path / "history.json"
+            rules_store.APP_DATA_DIR = tmp_path
+            rules_store.RULES_FILE = tmp_path / "user_rules.json"
+            cache_db.CACHE_DB_PATH = tmp_path / "cache.sqlite"
+
+            try:
+                # 1. Test User Rules CRUD & plan application
+                r = rules_store.add_rule("lens_contains", "FE 50mm", "Chân dung 50mm")
+                self.assertEqual(len(rules_store.load_rules()), 1)
+
+                work = tmp_path / "src"
+                work.mkdir()
+                for name in (
+                    "DSC08412_Sony_DaLat.ARW",
+                    "DSC08412_Sony_DaLat.JPG",
+                    "IMG_20261011_HaNoi_MuaThu.jpg",
+                    "C0012.MP4",
+                    "C0012M01.XML",
+                ):
+                    shutil.copy2(DEMO_MEDIA_DIR / name, work / name)
+
+                scan = scan_directory(str(work), recursive=False)
+                plan = build_suggestion_plan(scan, mode="smart")
+                self.assertEqual(plan.applied_rules_count, 1)
+                self.assertIn("Chân dung 50mm", [f.name for f in plan.folders])
+
+                # 2. Test Smart Rename (pair-safe) + 2-level RAW/JPG/VIDEO split + Sony XML co-move
+                req = OrganizeRequest(
+                    scan_id=scan.scan_id,
+                    mode="move",
+                    suggestion_mode="smart",
+                    rename_template="{date}_{location}_{device}_{seq}",
+                    split_raw_jpg=True,
+                    folders=[OrganizeFolderSpec(id=f.id, name=f.name, file_ids=f.file_ids) for f in plan.folders],
+                )
+                events = [json.loads(line) for line in organizer.organize_stream(scan, req)]
+                done_evt = next(e for e in events if e["type"] == "done")
+                ver = done_evt["verification"]
+                self.assertTrue(ver["all_passed"])
+                self.assertEqual(ver["sidecar_ok"], 1)
+                self.assertEqual(ver["pairs_intact"], 1)
+
+                # Check pair shared identical renamed stem inside RAW/ and JPG/ subfolders!
+                dalat_dir = work / "2026-08_Chuyến đi Đà Lạt"
+                self.assertTrue((dalat_dir / "RAW").is_dir())
+                self.assertTrue((dalat_dir / "JPG").is_dir())
+                raw_files = list((dalat_dir / "RAW").glob("*.ARW"))
+                jpg_files = list((dalat_dir / "JPG").glob("*.JPG"))
+                self.assertEqual(len(raw_files), 1)
+                self.assertEqual(len(jpg_files), 1)
+                self.assertEqual(raw_files[0].stem, jpg_files[0].stem)
+                self.assertTrue(raw_files[0].stem.startswith("2026-08-15_DaLat_SonyA7IV_"))
+
+                # 3. Test CSV & HTML journal exports
+                entry = HistoryEntry.model_validate(done_evt["history_entry"])
+                csv_bytes = reporter.build_csv_report(entry)
+                self.assertTrue(csv_bytes.startswith(b"\xef\xbb\xbf"))
+                self.assertIn("DSC08412_Sony_DaLat.ARW", csv_bytes.decode("utf-8"))
+                html_doc = reporter.build_html_report(entry)
+                self.assertIn("Nhật ký phân loại", html_doc)
+
+                # 4. Undo restores original filenames AND deletes empty 2-level RAW/JPG/VIDEO dirs!
+                undo_res = organizer.undo_job(done_evt["job_id"])
+                self.assertEqual(undo_res["restored_count"], 4)
+                self.assertFalse(dalat_dir.exists())
+                for name in ("DSC08412_Sony_DaLat.ARW", "DSC08412_Sony_DaLat.JPG", "IMG_20261011_HaNoi_MuaThu.jpg", "C0012.MP4", "C0012M01.XML"):
+                    self.assertTrue((work / name).exists(), f"Missing after undo: {name}")
+
+                # 5. Test Backup/Merge skip_existing_in_target
+                backup_dst = tmp_path / "backup"
+                backup_dst.mkdir()
+                (backup_dst / "Chân dung 50mm").mkdir()
+                shutil.copy2(work / "IMG_20261011_HaNoi_MuaThu.jpg", backup_dst / "Chân dung 50mm" / "IMG_20261011_HaNoi_MuaThu.jpg")
+
+                scan_b = scan_directory(str(work), recursive=False)
+                plan_b = build_suggestion_plan(scan_b, mode="smart")
+                req_b = OrganizeRequest(
+                    scan_id=scan_b.scan_id,
+                    mode="copy",
+                    suggestion_mode="smart",
+                    skip_existing_in_target=True,
+                    target_root=str(backup_dst),
+                    folders=[OrganizeFolderSpec(id=f.id, name=f.name, file_ids=f.file_ids) for f in plan_b.folders],
+                )
+                ev_b = [json.loads(line) for line in organizer.organize_stream(scan_b, req_b)]
+                done_b = next(e for e in ev_b if e["type"] == "done")
+                self.assertEqual(done_b["skipped_count"], 1)
+                self.assertTrue(done_b["verification"]["all_passed"])
+
+                # Cleanup rule toggle/delete
+                toggled = rules_store.toggle_rule(r.id)
+                self.assertFalse(toggled.enabled)
+                self.assertTrue(rules_store.delete_rule(r.id))
+            finally:
+                organizer.APP_DATA_DIR = orig_org_dir
+                organizer.HISTORY_FILE = orig_hist
+                rules_store.APP_DATA_DIR = orig_rules_dir
+                rules_store.RULES_FILE = orig_rules_file
+                cache_db.CACHE_DB_PATH = orig_cache_db
+
+    def test_large_file_parallel_and_sqlite_cache_benchmark(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            orig_cache_db = cache_db.CACHE_DB_PATH
+            cache_db.CACHE_DB_PATH = tmp_path / "bench_cache.sqlite"
+            try:
+                lib = tmp_path / "big_photos"
+                lib.mkdir()
+                for i in range(8):
+                    noise = os.urandom(1200 * 900 * 3)
+                    im = Image.frombytes("RGB", (1200, 900), noise).resize((4000, 3000), Image.Resampling.NEAREST)
+                    im.save(lib / f"SONY_BIG_{i:02d}.jpg", format="JPEG", quality=92)
+
+                sizes_mb = sum(p.stat().st_size for p in lib.iterdir()) / (1024 * 1024)
+                t0 = time.perf_counter()
+                cold = scan_directory(str(lib), recursive=False)
+                cold_ms = (time.perf_counter() - t0) * 1000
+                self.assertEqual(cold.summary.total_files, 8)
+                self.assertEqual(cold.summary.cache_hits, 0)
+
+                t1 = time.perf_counter()
+                warm = scan_directory(str(lib), recursive=False)
+                warm_ms = (time.perf_counter() - t1) * 1000
+                self.assertEqual(warm.summary.cache_hits, 8)
+                self.assertLess(warm_ms, 300.0)
+                print(f"\nBENCHMARK (8 x 4000x3000 JPEGs, {sizes_mb:.1f} MB): cold={cold_ms:.1f}ms -> warm={warm_ms:.1f}ms ({cold_ms / max(0.1, warm_ms):.1f}x faster!)")
+            finally:
+                cache_db.CACHE_DB_PATH = orig_cache_db
+
+    def test_dup_sensitivity_modes(self) -> None:
+        strict_scan = scan_directory(str(DEMO_MEDIA_DIR), recursive=False, dup_sensitivity="strict")
+        bal_scan = scan_directory(str(DEMO_MEDIA_DIR), recursive=False, dup_sensitivity="balanced")
+        broad_scan = scan_directory(str(DEMO_MEDIA_DIR), recursive=False, dup_sensitivity="broad")
+        self.assertEqual(strict_scan.summary.dup_group_count, 1)
+        self.assertEqual(strict_scan.summary.dup_exact_count, 1)
+        self.assertEqual(bal_scan.summary.dup_group_count, 2)
+        self.assertGreaterEqual(broad_scan.summary.dup_group_count, bal_scan.summary.dup_group_count)
+
+    def test_dup_cleaner_quarantine_guardrails_restore_empty(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            orig_dir = dup_cleaner.APP_DATA_DIR
+            orig_hist = dup_cleaner.TRASH_HISTORY_FILE
+            orig_cache_db = cache_db.CACHE_DB_PATH
+            dup_cleaner.APP_DATA_DIR = tmp_path
+            dup_cleaner.TRASH_HISTORY_FILE = tmp_path / "trash_history.json"
+            cache_db.CACHE_DB_PATH = tmp_path / "cache.sqlite"
+            try:
+                work = tmp_path / "album"
+                work.mkdir()
+                for name in (
+                    "IMG_20260520_PhuQuoc_BienChieu.jpg",
+                    "IMG_20260520_PhuQuoc_BienChieu_Copy.jpg",
+                    "IMG_20260815_DaLat_DoiThong.jpeg",
+                    "IMG_20260815_DaLat_DoiThong_Burst.jpg",
+                ):
+                    shutil.copy2(DEMO_MEDIA_DIR / name, work / name)
+
+                scan = scan_directory(str(work), recursive=False, dup_sensitivity="balanced")
+                payload = dup_cleaner.build_duplicate_groups_payload(scan)
+                self.assertEqual(payload["group_count"], 2)
+                self.assertEqual(payload["exact_group_count"], 1)
+
+                # Guardrail 1: cannot delete ALL members of a cluster
+                exact_grp = next(g for g in payload["groups"] if g["dup_kind"] == "exact")
+                with self.assertRaises(ValueError):
+                    dup_cleaner.cleanup_duplicates(scan, [m["id"] for m in exact_grp["members"]], action="quarantine")
+
+                # Guardrail 2: cannot permanently delete without confirm_permanent=True
+                extras = [m["id"] for g in payload["groups"] for m in g["members"] if not m["dup_keep_best"]]
+                self.assertEqual(len(extras), 2)
+                with self.assertRaises(ValueError):
+                    dup_cleaner.cleanup_duplicates(scan, extras, action="permanent", confirm_permanent=False)
+
+                # Quarantine extras safely into _Trash_TrungLap/
+                q_res = dup_cleaner.cleanup_duplicates(scan, extras, action="quarantine")
+                self.assertEqual(q_res["processed_count"], 2)
+                self.assertTrue((work / "_Trash_TrungLap").is_dir())
+                self.assertEqual(scan.summary.total_files, 2)
+                self.assertEqual(q_res["trash_status"]["file_count"], 2)
+
+                # Recursive scan must skip _Trash_TrungLap
+                rescan = scan_directory(str(work), recursive=True)
+                self.assertEqual(rescan.summary.total_files, 2)
+
+                # Restore back to original locations
+                r_res = dup_cleaner.restore_trash_batch(q_res["batch_id"])
+                self.assertEqual(r_res["restored_count"], 2)
+                self.assertFalse((work / "_Trash_TrungLap").exists())
+                self.assertTrue((work / "IMG_20260520_PhuQuoc_BienChieu_Copy.jpg").exists())
+                self.assertTrue((work / "IMG_20260815_DaLat_DoiThong_Burst.jpg").exists())
+
+                # Quarantine again and empty trash with confirm_permanent=True
+                scan2 = scan_directory(str(work), recursive=False, dup_sensitivity="balanced")
+                p2 = dup_cleaner.build_duplicate_groups_payload(scan2)
+                ex2 = [m["id"] for g in p2["groups"] for m in g["members"] if not m["dup_keep_best"]]
+                dup_cleaner.cleanup_duplicates(scan2, ex2, action="quarantine")
+                with self.assertRaises(ValueError):
+                    dup_cleaner.empty_trash(str(work), confirm_permanent=False)
+                e_res = dup_cleaner.empty_trash(str(work), confirm_permanent=True)
+                self.assertEqual(e_res["removed_count"], 2)
+                self.assertFalse((work / "_Trash_TrungLap").exists())
+            finally:
+                dup_cleaner.APP_DATA_DIR = orig_dir
+                dup_cleaner.TRASH_HISTORY_FILE = orig_hist
+                cache_db.CACHE_DB_PATH = orig_cache_db
+
+    def test_cache_stats_and_lru_prune(self) -> None:
+        st = get_cache_stats()
+        self.assertGreater(st["thumb_count"], 0)
+        self.assertGreater(st["thumb_bytes"], 0)
+        self.assertEqual(st["max_bytes"], 400 * 1024 * 1024)
+        # Running LRU prune with large max_bytes leaves cache untouched
+        res = prune_thumbnail_cache(max_bytes=450 * 1024 * 1024, clear_all=False)
+        self.assertEqual(res["removed_thumbs"], 0)
+
+    def test_dedup_7000_images_scale_and_accuracy(self) -> None:
+        import hashlib
+        from backend.models import MediaItem
+
+        items = []
+        for i in range(7000):
+            h = hashlib.md5(f"scale_img_{i}".encode()).hexdigest()[:16]
+            items.append(
+                MediaItem(
+                    id=f"s_{i:05d}",
+                    filename=f"DSC{i:05d}.JPG",
+                    path=f"/fake/lib/DSC{i:05d}.JPG",
+                    relative_path=f"DSC{i:05d}.JPG",
+                    ext=".jpg",
+                    media_type="image",
+                    format_label="JPG",
+                    size_bytes=4_000_000,
+                    width=6000,
+                    height=4000,
+                    taken_at="2026-08-15T10:00:00",
+                    thumbnail_url="",
+                    media_url="",
+                    dhash=h,
+                    sharpness_score=80.0,
+                )
+            )
+        # Plant pair 1: exact dHash distance 0 (index 100 & 5500)
+        items[5500].dhash = items[100].dhash
+        # Plant pair 2: near-dup dHash distance 2 (index 200 & 6200)
+        items[6200].dhash = f"{int(items[200].dhash, 16) ^ 0x3:016x}"
+        # Plant pair 3: broad-only dHash distance 5 (index 300 & 6800)
+        items[6800].dhash = f"{int(items[300].dhash, 16) ^ 0x1F:016x}"
+
+        t0 = time.perf_counter()
+        g_bal = quality_dedup.detect_duplicates_and_bursts(items, sensitivity="balanced")
+        bal_ms = (time.perf_counter() - t0) * 1000
+        self.assertLess(bal_ms, 2000.0)
+        self.assertGreaterEqual(g_bal, 2)
+        self.assertIsNotNone(items[100].dup_group_id)
+        self.assertEqual(items[100].dup_group_id, items[5500].dup_group_id)
+        self.assertIsNotNone(items[200].dup_group_id)
+        self.assertEqual(items[200].dup_group_id, items[6200].dup_group_id)
+
+        t1 = time.perf_counter()
+        g_broad = quality_dedup.detect_duplicates_and_bursts(items, sensitivity="broad")
+        broad_ms = (time.perf_counter() - t1) * 1000
+        self.assertLess(broad_ms, 3000.0)
+        self.assertGreaterEqual(g_broad, 3)
+        self.assertIsNotNone(items[300].dup_group_id)
+        self.assertEqual(items[300].dup_group_id, items[6800].dup_group_id)
+        print(f"\nBAND_HASH_7000: balanced={bal_ms:.1f}ms ({g_bal} groups) | broad={broad_ms:.1f}ms ({g_broad} groups)")
+
+    def test_verify_records_parallel_30_files(self) -> None:
+        from backend.models import MovedFileRecord
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tp = Path(tmp)
+            records = []
+            for i in range(30):
+                p = tp / f"IMG_{i:03d}.jpg"
+                p.write_bytes(b"hello world photo data " + str(i).encode())
+                sz, fp = organizer.compute_fast_fingerprint(p)
+                records.append(
+                    MovedFileRecord(
+                        file_id=f"f_{i}",
+                        filename=p.name,
+                        final_filename=p.name,
+                        src=str(p),
+                        dst=str(p),
+                        folder_name="Album",
+                        folder_id="fld_1",
+                        size_bytes=sz,
+                        fingerprint=fp,
+                        verified=True,
+                    )
+                )
+            report = organizer.verify_records("job_par_test", records)
+            self.assertTrue(report.all_passed)
+            self.assertEqual(report.verified_ok, 30)
+            self.assertEqual(report.missing_count, 0)
+            self.assertEqual(report.mismatch_count, 0)
+
+    def test_nl_chat_filter_vietnamese_queries(self) -> None:
+        from backend.nl_filter import _drop_chip_from_criteria, run_nl_filter
+
+        scan = scan_directory(str(DEMO_MEDIA_DIR), recursive=False, dup_sensitivity="balanced")
+
+        # 1. Exact user example: food in Sài Gòn on 1/1 -> 0 matches + relaxed hint suggesting dropping date (3 items)
+        r1 = run_nl_filter(scan, "lọc ảnh đồ ăn được chụp ở sài gòn ngày 1/1")
+        self.assertTrue(r1.understood)
+        self.assertIn("Đồ ăn & Ẩm thực", r1.criteria.get("categories", []))
+        self.assertIn("TP. Hồ Chí Minh", r1.criteria.get("cities", []))
+        self.assertEqual(r1.criteria.get("day_month"), "01-01")
+        self.assertEqual(r1.matched_count, 0)
+        self.assertIsNone(r1.proposed_folder)
+        self.assertIn("3 tệp", r1.relaxed_hint)
+
+        # 2. Removing day_month chip via criteria_override -> matches all 3 Sài Gòn food/cafe items
+        dm_chip = next(ch for ch in r1.criteria_chips if ch.key == "day_month")
+        next_criteria = _drop_chip_from_criteria(r1.criteria, dm_chip)
+        r2 = run_nl_filter(scan, r1.query, criteria_override=next_criteria)
+        self.assertEqual(r2.matched_count, 3)
+        self.assertIsNotNone(r2.proposed_folder)
+        self.assertTrue(r2.proposed_folder.is_ai_chat)
+        self.assertEqual(r2.proposed_folder.name, "Đồ ăn TP. Hồ Chí Minh")
+
+        # 3. Food in Sài Gòn on 2/11 -> PhoBo only
+        r3 = run_nl_filter(scan, "lọc ảnh đồ ăn ở sài gòn ngày 2/11")
+        self.assertEqual(r3.matched_count, 1)
+        by_id = {it.id: it.filename for it in scan.items}
+        self.assertEqual(by_id[r3.file_ids[0]], "IMG_20261102_PhoBo_SaiGon.jpg")
+        self.assertEqual(r3.proposed_folder.name, "02-11_Đồ ăn TP. Hồ Chí Minh")
+
+        # 4. Sony photos in Đà Lạt in August -> keeps RAW+JPG pair intact
+        r4 = run_nl_filter(scan, "lọc ảnh Sony chụp ở Đà Lạt tháng 8")
+        self.assertGreaterEqual(r4.matched_count, 2)
+        matched_names_4 = {by_id[fid] for fid in r4.file_ids}
+        self.assertIn("DSC08412_Sony_DaLat.ARW", matched_names_4)
+        self.assertIn("DSC08412_Sony_DaLat.JPG", matched_names_4)
+
+        # 5. Video in Phú Quốc with custom folder name
+        r5 = run_nl_filter(scan, "lọc video Phú Quốc vào thư mục Clip Biển PQ")
+        self.assertEqual(r5.matched_count, 1)
+        self.assertEqual(by_id[r5.file_ids[0]], "MOV_20260521_HoangHonPhuQuoc.mov")
+        self.assertEqual(r5.proposed_folder.name, "Clip Biển PQ")
+
+        # 6. Blurry and duplicate photos
+        r6 = run_nl_filter(scan, "lọc ảnh bị mờ và ảnh trùng")
+        self.assertGreaterEqual(r6.matched_count, 2)
+        self.assertTrue(r6.criteria.get("dup_only"))
+        self.assertIn("blurry", r6.criteria.get("quality_flags", []))
+
+    def test_vision_cache_sqlite_and_dhash_reuse(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "vision_test.sqlite"
+            cache_db.put_vision_batch(
+                [
+                    {
+                        "cache_key": "k_001",
+                        "dhash": "abcd1234abcd1234",
+                        "model": "gemini-3.5-flash-lite",
+                        "category": "Đồ ăn & Ẩm thực",
+                        "confidence": 0.94,
+                        "caption_vi": "Ly cà phê sữa đá đặt trên bàn gỗ cạnh cửa sổ",
+                        "tags_vi": ["cà phê", "bàn gỗ", "đồ uống"],
+                        "ocr_text": "HIGHLANDS",
+                    }
+                ],
+                db_path=db_path,
+            )
+            self.assertEqual(cache_db.count_vision_rows(db_path=db_path), 1)
+            by_key, by_dhash = cache_db.get_vision_batch(["k_001"], ["abcd1234abcd1234"], db_path=db_path)
+            self.assertIn("k_001", by_key)
+            self.assertIn("abcd1234abcd1234", by_dhash)
+            self.assertEqual(by_key["k_001"]["category"], "Đồ ăn & Ẩm thực")
+            self.assertIn("cà phê", by_dhash["abcd1234abcd1234"]["tags_vi"])
+            self.assertEqual(by_key["k_001"]["ocr_text"], "HIGHLANDS")
+            removed = cache_db.clear_vision_cache(db_path=db_path)
+            self.assertEqual(removed, 1)
+            self.assertEqual(cache_db.count_vision_rows(db_path=db_path), 0)
+
+    def test_vision_config_masking_and_clear(self) -> None:
+        from backend import vision_ai
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tp = Path(tmp)
+            orig_dir = vision_ai.APP_DATA_DIR
+            orig_file = vision_ai.VISION_CONFIG_FILE
+            orig_g_key = os.environ.pop("GEMINI_API_KEY", None)
+            orig_gg_key = os.environ.pop("GOOGLE_API_KEY", None)
+            vision_ai.APP_DATA_DIR = tp
+            vision_ai.VISION_CONFIG_FILE = tp / "vision_config.json"
+            try:
+                st0 = vision_ai.get_vision_status()
+                self.assertFalse(st0["configured"])
+                self.assertEqual(st0["key_masked"], "")
+                self.assertTrue(st0["sdk_installed"])
+
+                fake_key = "AIzaTestFakeKeySecret1234567890"
+                st1 = vision_ai.save_vision_config(
+                    api_key=fake_key,
+                    model="gemini-helium",
+                    max_candidates=160,
+                )
+                self.assertTrue(st1["configured"])
+                self.assertEqual(st1["model"], "gemini-helium")
+                self.assertEqual(st1["max_candidates"], 160)
+                self.assertEqual(st1["key_source"], "config")
+                self.assertEqual(st1["key_masked"], "AIza••••7890")
+                self.assertNotIn(fake_key, json.dumps(st1))
+
+                # Invalid model rejected
+                with self.assertRaises(ValueError):
+                    vision_ai.save_vision_config(model="gemini-2.5-flash")
+
+                st2 = vision_ai.save_vision_config(clear_key=True)
+                self.assertFalse(st2["configured"])
+                self.assertFalse(st2["has_key"])
+                self.assertEqual(st2["key_masked"], "")
+            finally:
+                vision_ai.APP_DATA_DIR = orig_dir
+                vision_ai.VISION_CONFIG_FILE = orig_file
+                if orig_g_key is not None:
+                    os.environ["GEMINI_API_KEY"] = orig_g_key
+                if orig_gg_key is not None:
+                    os.environ["GOOGLE_API_KEY"] = orig_gg_key
+
+    def test_vision_layer2_batch_index_and_blind_filename_chat(self) -> None:
+        from types import SimpleNamespace
+        from backend import vision_ai
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tp = Path(tmp)
+            orig_cache_db = cache_db.CACHE_DB_PATH
+            orig_dir = vision_ai.APP_DATA_DIR
+            orig_file = vision_ai.VISION_CONFIG_FILE
+            cache_db.CACHE_DB_PATH = tp / "cache.sqlite"
+            vision_ai.APP_DATA_DIR = tp
+            vision_ai.VISION_CONFIG_FILE = tp / "vision_config.json"
+            try:
+                album = tp / "blind_album"
+                album.mkdir()
+                # Blind filenames with zero semantic clues!
+                shutil.copy2(DEMO_MEDIA_DIR / "IMG_20261103_CaPheSuaDa.webp", album / "DSC09999.webp")
+                shutil.copy2(DEMO_MEDIA_DIR / "IMG_20260520_PhuQuoc_BienChieu.jpg", album / "DSC09998.jpg")
+                # Paired Sony RAW+JPG to verify 1 thumbnail sent per pair
+                shutil.copy2(DEMO_MEDIA_DIR / "DSC08412_Sony_DaLat.ARW", album / "DSC08412.ARW")
+                shutil.copy2(DEMO_MEDIA_DIR / "DSC08412_Sony_DaLat.JPG", album / "DSC08412.JPG")
+
+                scan = scan_directory(str(album), recursive=False)
+                self.assertEqual(scan.summary.total_files, 4)
+                self.assertEqual(scan.summary.paired_group_count, 1)
+
+                by_name = {it.filename: it for it in scan.items}
+                coffee_id = by_name["DSC09999.webp"].id
+                beach_id = by_name["DSC09998.jpg"].id
+                raw_pair_jpg_id = by_name["DSC08412.JPG"].id
+                raw_pair_arw_id = by_name["DSC08412.ARW"].id
+
+                calls: list[dict] = []
+
+                class _FakeInteractions:
+                    def create(self, **kwargs):
+                        calls.append(kwargs)
+                        # Verify Interactions API contract
+                        self.assert_req(kwargs)
+                        schema_props = kwargs["response_format"]["schema"]["properties"]
+                        if "suggested_folder_name" in schema_props:
+                            out = {
+                                "suggested_folder_name": "Cà phê bàn gỗ",
+                                "items": [
+                                    {
+                                        "id": coffee_id,
+                                        "matches_query": True,
+                                        "match_score": 0.96,
+                                        "match_reason_vi": "Thấy rõ ly cà phê đặt trên mặt bàn gỗ",
+                                        "category": "Đồ ăn & Ẩm thực",
+                                        "confidence": 0.95,
+                                        "caption_vi": "Ly cà phê sữa đá trên bàn gỗ",
+                                        "tags_vi": ["cà phê", "bàn gỗ"],
+                                        "ocr_text": "",
+                                    },
+                                    {
+                                        "id": beach_id,
+                                        "matches_query": False,
+                                        "match_score": 0.05,
+                                        "match_reason_vi": "Ảnh hoàng hôn trên biển",
+                                        "category": "Phong cảnh & Du lịch",
+                                        "confidence": 0.92,
+                                        "caption_vi": "Biển chiều hoàng hôn",
+                                        "tags_vi": ["biển", "hoàng hôn"],
+                                        "ocr_text": "",
+                                    },
+                                    {
+                                        "id": raw_pair_jpg_id,
+                                        "matches_query": False,
+                                        "match_score": 0.1,
+                                        "match_reason_vi": "Phong cảnh đồi thông",
+                                        "category": "Phong cảnh & Du lịch",
+                                        "confidence": 0.94,
+                                        "caption_vi": "Đồi thông xanh ở cao nguyên",
+                                        "tags_vi": ["đồi thông", "phong cảnh"],
+                                        "ocr_text": "",
+                                    },
+                                ],
+                            }
+                        else:
+                            out = {
+                                "items": [
+                                    {
+                                        "id": coffee_id,
+                                        "category": "Đồ ăn & Ẩm thực",
+                                        "confidence": 0.95,
+                                        "caption_vi": "Ly cà phê sữa đá trên bàn gỗ",
+                                        "tags_vi": ["cà phê", "bàn gỗ"],
+                                        "ocr_text": "",
+                                    },
+                                    {
+                                        "id": beach_id,
+                                        "category": "Phong cảnh & Du lịch",
+                                        "confidence": 0.92,
+                                        "caption_vi": "Biển chiều hoàng hôn",
+                                        "tags_vi": ["biển", "hoàng hôn"],
+                                        "ocr_text": "",
+                                    },
+                                    {
+                                        "id": raw_pair_jpg_id,
+                                        "category": "Phong cảnh & Du lịch",
+                                        "confidence": 0.94,
+                                        "caption_vi": "Đồi thông xanh ở cao nguyên",
+                                        "tags_vi": ["đồi thông", "phong cảnh"],
+                                        "ocr_text": "",
+                                    },
+                                ]
+                            }
+                        return SimpleNamespace(output_text=json.dumps(out, ensure_ascii=False))
+
+                    def assert_req(self_inner, kw):
+                        self.assertFalse(kw["store"])
+                        self.assertEqual(kw["response_format"]["type"], "text")
+                        self.assertEqual(kw["response_format"]["mime_type"], "application/json")
+                        img_blocks = [b for b in kw["input"] if b.get("type") == "image"]
+                        # Only 3 images sent for 4 files (RAW+JPG pair deduplicated!)
+                        self.assertEqual(len(img_blocks), 3)
+                        for b in img_blocks:
+                            self.assertEqual(b["resolution"], "low")
+                            self.assertEqual(b["mime_type"], "image/jpeg")
+                            self.assertTrue(len(b["data"]) > 100)
+
+                fake_client = SimpleNamespace(interactions=_FakeInteractions())
+
+                # 1. Batch index stream hydrates both pair members while sending only 3 images
+                idx_evts = [
+                    json.loads(line)
+                    for line in vision_ai.index_scan_vision_stream(
+                        scan, force=True, client_factory=lambda _k: fake_client
+                    )
+                ]
+                done_evt = next(e for e in idx_evts if e["type"] == "done")
+                self.assertEqual(done_evt["total_reps"], 3)
+                self.assertEqual(done_evt["analyzed_count"], 4)
+                self.assertEqual(scan.summary.vision_analyzed_count, 4)
+                self.assertTrue(by_name["DSC08412.ARW"].vision_analyzed)
+                self.assertEqual(by_name["DSC08412.ARW"].vision_caption, "Đồi thông xanh ở cao nguyên")
+
+                # 2. Rescan auto-hydrates from SQLite vision_cache with zero API calls
+                scan_reload = scan_directory(str(album), recursive=False)
+                self.assertEqual(scan_reload.summary.vision_analyzed_count, 4)
+                re_coffee = next(it for it in scan_reload.items if it.filename == "DSC09999.webp")
+                self.assertEqual(re_coffee.vision_caption, "Ly cà phê sữa đá trên bàn gỗ")
+
+                # 3. Blind-filename chat query matches DSC09999.webp via Layer 2 Vision
+                chat_evts = [
+                    json.loads(line)
+                    for line in vision_ai.run_vision_chat_filter_stream(
+                        scan,
+                        query="lọc ảnh có ly cà phê đặt trên bàn gỗ",
+                        use_vision=True,
+                        client_factory=lambda _k: fake_client,
+                    )
+                ]
+                res_evt = next(e for e in chat_evts if e["type"] == "result")
+                resp = res_evt["response"]
+                self.assertTrue(resp["vision_used"])
+                self.assertEqual(resp["matched_count"], 1)
+                self.assertEqual(resp["file_ids"], [coffee_id])
+                self.assertEqual(resp["proposed_folder"]["name"], "Cà phê bàn gỗ")
+                self.assertIn(coffee_id, resp["match_reasons"])
+
+                # 4. Short-circuit: 0 metadata candidates -> 0 API calls!
+                prev_calls = len(calls)
+                sc_evts = [
+                    json.loads(line)
+                    for line in vision_ai.run_vision_chat_filter_stream(
+                        scan,
+                        query="lọc ảnh có ly cà phê ở Hà Nội năm 1999",
+                        use_vision=True,
+                        client_factory=lambda _k: fake_client,
+                    )
+                ]
+                sc_res = next(e for e in sc_evts if e["type"] == "result")["response"]
+                self.assertFalse(sc_res["vision_used"])
+                self.assertEqual(sc_res["matched_count"], 0)
+                self.assertEqual(len(calls), prev_calls)
+            finally:
+                cache_db.CACHE_DB_PATH = orig_cache_db
+                vision_ai.APP_DATA_DIR = orig_dir
+                vision_ai.VISION_CONFIG_FILE = orig_file
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,7 @@
+fastapi>=0.115.0
+uvicorn>=0.30.0
+pillow>=10.4.0
+pillow-heif>=0.18.0
+av>=13.0.0
+pydantic>=2.7.0
+google-genai>=3.8.0
