@@ -51,6 +51,7 @@ from backend.models import (
 )
 from backend.nl_filter import run_nl_filter
 from backend.vision_ai import (
+    check_vision_organize_gate,
     clear_vision_cache_all,
     get_vision_status,
     index_scan_vision_stream,
@@ -92,7 +93,7 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="Lọc Hình Ảnh Pro", version="4.0.0", lifespan=lifespan)
+app = FastAPI(title="Lọc Hình Ảnh Pro", version="4.1.0", lifespan=lifespan)
 
 
 def _count_direct_media(folder: Path) -> int:
@@ -193,7 +194,7 @@ def _discover_drives() -> list[dict]:
 def health() -> dict:
     return {
         "status": "ok",
-        "version": "4.0.0",
+        "version": "4.1.0",
         "app": "Lọc Hình Ảnh Pro",
         "demo_path": str(DEMO_MEDIA_DIR.resolve()),
         "demo_ready": DEMO_MEDIA_DIR.exists() and any(DEMO_MEDIA_DIR.iterdir()),
@@ -323,6 +324,12 @@ def api_suggest(req: SuggestRequest) -> dict:
         date_granularity=req.date_granularity,
         isolate_duplicates=req.isolate_duplicates,
     )
+    ok, reason, analyzed_n, missing_n = check_vision_organize_gate(scan_result)
+    plan.vision_required = True
+    plan.vision_ready = ok
+    plan.vision_analyzed_count = analyzed_n
+    plan.vision_missing_count = missing_n
+    plan.vision_block_reason = reason
     return plan.model_dump(mode="json")
 
 
@@ -331,6 +338,11 @@ def api_chat_filter(req: NLFilterRequest) -> dict:
     scan_result = SCANS.get(req.scan_id)
     if not scan_result:
         raise HTTPException(status_code=404, detail="Phiên quét không tồn tại hoặc đã hết hạn.")
+    if not get_vision_status()["configured"]:
+        raise HTTPException(
+            status_code=400,
+            detail="Chỉ cho phép lọc ảnh khi đã bật AI Lớp 2 (Gemini Vision). Hãy gắn Gemini API Key trước.",
+        )
     resp = run_nl_filter(
         scan_result,
         query=req.query,
@@ -430,6 +442,24 @@ def api_chat_filter_vision_stream(req: VisionChatFilterRequest) -> StreamingResp
     scan_result = SCANS.get(req.scan_id)
     if not scan_result:
         raise HTTPException(status_code=404, detail="Phiên quét không tồn tại hoặc đã hết hạn.")
+    if not get_vision_status()["configured"]:
+        import json as _json
+
+        def _blocked_stream():
+            yield _json.dumps(
+                {
+                    "type": "error",
+                    "code": "vision_required",
+                    "message": "Chưa bật AI Lớp 2 (chưa gắn Gemini API Key). Hãy gắn khóa trước khi lọc ảnh.",
+                },
+                ensure_ascii=False,
+            ) + "\n"
+
+        return StreamingResponse(
+            _blocked_stream(),
+            media_type="application/x-ndjson",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
     return StreamingResponse(
         run_vision_chat_filter_stream(
             scan_result,
@@ -437,7 +467,7 @@ def api_chat_filter_vision_stream(req: VisionChatFilterRequest) -> StreamingResp
             criteria_override=req.criteria_override,
             folder_name_override=req.folder_name_override,
             model_override=req.model,
-            use_vision=req.use_vision,
+            use_vision=True,
         ),
         media_type="application/x-ndjson",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
@@ -460,6 +490,9 @@ def api_organize_stream(req: OrganizeRequest) -> StreamingResponse:
         raise HTTPException(status_code=404, detail="Phiên quét không tồn tại.")
     if not req.folders:
         raise HTTPException(status_code=400, detail="Chưa có thư mục đích nào được chọn.")
+    ok, reason, _an, _mn = check_vision_organize_gate(scan_result, req.folders)
+    if not ok:
+        raise HTTPException(status_code=400, detail=reason)
     return StreamingResponse(
         organize_stream(scan_result, req),
         media_type="application/x-ndjson",

@@ -842,27 +842,95 @@ function syncAiChatBarUI() {
   }
 }
 
+function getVisionOrganizeGate() {
+  const configured = Boolean(state.vision.status?.configured);
+  const busy = Boolean(state.vision.busy);
+  const allItems = state.scan?.items || [];
+  let targetItems = allItems;
+  if (state.plan?.folders?.length) {
+    const activeIds = new Set();
+    for (const f of state.plan.folders) {
+      if (f.enabled) {
+        for (const fid of f.file_ids || []) activeIds.add(fid);
+      }
+    }
+    if (activeIds.size > 0) {
+      targetItems = allItems.filter((it) => activeIds.has(it.id));
+    }
+  }
+  const total = targetItems.length;
+  const analyzed = targetItems.filter((it) => it.vision_analyzed).length;
+  const missing = Math.max(0, total - analyzed);
+
+  if (!configured) {
+    return {
+      ready: false,
+      code: "no_key",
+      configured: false,
+      busy,
+      total,
+      analyzed,
+      missing,
+      reason: "Chưa gắn Gemini API Key — bắt buộc bật AI Lớp 2 để lọc và phân loại.",
+    };
+  }
+  if (busy) {
+    return {
+      ready: false,
+      code: "analyzing",
+      configured: true,
+      busy: true,
+      total,
+      analyzed,
+      missing,
+      reason: `AI Lớp 2 đang nhìn nội dung thật (${analyzed}/${total} tệp)...`,
+    };
+  }
+  if (total > 0 && missing > 0) {
+    return {
+      ready: false,
+      code: "incomplete",
+      configured: true,
+      busy: false,
+      total,
+      analyzed,
+      missing,
+      reason: `Còn ${missing}/${total} tệp chưa được AI Lớp 2 nhìn nội dung thật. Hãy bấm "Nhìn tiếp (+${missing})" trước khi phân loại.`,
+    };
+  }
+  return {
+    ready: true,
+    code: "ready",
+    configured: true,
+    busy: false,
+    total,
+    analyzed,
+    missing: 0,
+    reason: "",
+  };
+}
+
 function syncVisionModeUI() {
   const status = state.vision.status;
   const configured = Boolean(status?.configured);
-  const on = configured && Boolean(state.vision.enabled);
+  const on = configured;
+  state.vision.enabled = on;
 
   if (els.btnVisionMode) {
     els.btnVisionMode.classList.toggle("vision-on", on);
+    els.btnVisionMode.classList.toggle("vision-locked", !on);
     if (els.visionModeLabel) {
-      els.visionModeLabel.textContent = on ? "Lớp 2 · Nhìn ảnh" : "Lớp 1 · Offline";
+      els.visionModeLabel.textContent = on ? "AI Lớp 2 · Bắt buộc" : "AI Lớp 2 · Chưa bật";
     }
     els.btnVisionMode.title = configured
-      ? on
-        ? `Đang bật Lớp 2 AI Vision (${status.model}) — bấm để tạm chuyển về Lớp 1 Offline`
-        : `Đang dùng Lớp 1 Offline — bấm để bật Lớp 2 AI Vision (${status.model})`
-      : "Chưa gắn Gemini API Key — bấm để cấu hình AI Lớp 2 nhìn nội dung ảnh thật";
+      ? `Bắt buộc AI Lớp 2 (${status.model}) — bấm để xem, kiểm tra hoặc đổi Gemini API Key`
+      : "Chưa gắn Gemini API Key — bắt buộc bật AI Lớp 2 để sử dụng tính năng lọc & phân loại";
   }
 
   if (els.aiChatInput) {
     els.aiChatInput.placeholder = on
       ? "Mô tả vật thể/bối cảnh thật… VD: lọc ảnh có ly cà phê đặt trên bàn gỗ ở Sài Gòn"
-      : "Nhắn để lọc ảnh… VD: lọc ảnh đồ ăn được chụp ở sài gòn ngày 1/1";
+      : "Cần gắn Gemini API Key (AI Lớp 2) để lọc ảnh…";
   }
 
   if (els.btnVisionIndex && els.visionIndexMeta) {
@@ -899,11 +967,13 @@ function syncVisionModeUI() {
 
   if (els.visionStatusBadge) {
     if (configured) {
-      const isCfg = status.key_source === "config";
+      const srcMap = {
+        config: `Đã lưu vĩnh viễn (${status.key_masked})`,
+        keyring: `Đã lưu OS Keyring (${status.key_masked})`,
+        env: `Đã sẵn sàng (${status.key_masked} · env)`,
+      };
       els.visionStatusBadge.className = "vision-status-badge ok";
-      els.visionStatusBadge.textContent = isCfg
-        ? `Đã lưu vĩnh viễn (${status.key_masked})`
-        : `Đã sẵn sàng (${status.key_masked} · env)`;
+      els.visionStatusBadge.textContent = srcMap[status.key_source] || `Đã sẵn sàng (${status.key_masked})`;
     } else if (status && !status.sdk_installed) {
       els.visionStatusBadge.className = "vision-status-badge warn";
       els.visionStatusBadge.textContent = "Thiếu google-genai";
@@ -936,14 +1006,21 @@ function syncVisionModeUI() {
       els.optVisionMaxCandidates.value = mcVal;
     }
   }
-  if (els.optAutoVision && status) {
-    els.optAutoVision.checked = status.auto_vision_on_scan !== false;
+  if (els.optAutoVision) {
+    els.optAutoVision.checked = true;
+    els.optAutoVision.disabled = true;
   }
   if (els.btnVisionClearKey) {
     els.btnVisionClearKey.disabled = !status?.has_saved_config_key;
   }
   if (els.btnVisionTestKey) {
     els.btnVisionTestKey.disabled = !configured;
+  }
+  if (state.scan) {
+    updateCenterHub();
+    if (!state.isSorting) {
+      renderFoldersList();
+    }
   }
 }
 
@@ -1023,12 +1100,7 @@ async function refreshVisionStatus() {
   try {
     const st = await API.getVisionStatus();
     state.vision.status = st;
-    if (st.configured) {
-      // Always ON by default when configured; user can temporarily mute for this tab session
-      state.vision.enabled = sessionStorage.getItem("lhap_vision_off") !== "1";
-    } else {
-      state.vision.enabled = false;
-    }
+    state.vision.enabled = Boolean(st.configured);
     syncVisionModeUI();
     return st;
   } catch (_) {
@@ -1389,9 +1461,14 @@ async function runAiChatFilter(rawQuery, criteriaOverride = null) {
     clearAiChatFilter();
     return;
   }
-  const useVision = Boolean(state.vision.enabled && state.vision.status?.configured);
+  if (!state.vision.status?.configured) {
+    showToast("Bắt buộc gắn Gemini API Key (AI Lớp 2) trước khi lọc ảnh.", "warning");
+    await openProModal(true);
+    return;
+  }
+  const useVision = true;
   els.btnAiChatSubmit.disabled = true;
-  els.btnAiChatSubmit.textContent = useVision ? "Đang nhìn..." : "Đang lọc...";
+  els.btnAiChatSubmit.textContent = "Đang nhìn...";
   try {
     if (useVision) {
       let finalRes = null;
@@ -1984,11 +2061,51 @@ function renderCurrentView() {
 function renderFoldersList() {
   const folders = state.plan?.folders || [];
   const enabledCount = folders.filter((f) => f.enabled).length;
+  const gate = getVisionOrganizeGate();
+
+  els.foldersList.innerHTML = "";
+
+  if (!gate.configured && !state.isSortedDone) {
+    els.folderCountBadge.textContent = "Đã khóa";
+    els.btnToggleAllFolders.textContent = "Chọn tất cả";
+    els.btnAuditPlan.disabled = true;
+
+    const card = document.createElement("div");
+    card.className = "vision-gate-card";
+    card.innerHTML = `
+      <div class="vision-gate-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+          <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+        </svg>
+      </div>
+      <h3>Đã tắt phân loại Lớp 1</h3>
+      <p>Để tránh xếp nhầm ảnh, ứng dụng <strong>chỉ cho phép phân loại</strong> khi đã bật <strong>AI Lớp 2 (Gemini Vision)</strong> nhìn nội dung ảnh thật.</p>
+      <button type="button" class="primary-solid-btn" id="btn-gate-open-key">Gắn Gemini API Key ngay</button>
+      <div class="vision-gate-tip">
+        Khuyên dùng: chạy <strong>setup_key.bat</strong> (Windows) hoặc <strong>./setup_key.sh</strong> (macOS/Linux) để lưu key vĩnh viễn ngoài trình duyệt.
+      </div>
+    `;
+    card.querySelector("#btn-gate-open-key")?.addEventListener("click", () => openProModal(true));
+    els.foldersList.appendChild(card);
+    return;
+  }
+
   els.folderCountBadge.textContent = `${enabledCount} thư mục`;
   els.btnToggleAllFolders.textContent = enabledCount === folders.length && folders.length > 0 ? "Bỏ chọn hết" : "Chọn tất cả";
   els.btnAuditPlan.disabled = folders.length === 0 || state.isSorting || state.isSortedDone;
 
-  els.foldersList.innerHTML = "";
+  if (gate.code === "incomplete" && !state.isSortedDone) {
+    const banner = document.createElement("div");
+    banner.className = "vision-gate-banner";
+    banner.innerHTML = `
+      <span>Còn ${gate.missing}/${gate.total} tệp chưa được AI Lớp 2 nhìn thật.</span>
+      <button type="button" class="primary-solid-btn" id="btn-gate-scan-missing">Nhìn nốt ${gate.missing} tệp</button>
+    `;
+    banner.querySelector("#btn-gate-scan-missing")?.addEventListener("click", () => runVisionIndex(false, null, false));
+    els.foldersList.appendChild(banner);
+  }
+
   const itemMap = new Map((state.scan?.items || []).map((it) => [it.id, it]));
 
   for (const folder of folders) {
@@ -2155,14 +2272,41 @@ function updateCenterHub() {
     return;
   }
 
-  els.btnStartSort.classList.remove("is-sorting", "is-done");
+  const gate = getVisionOrganizeGate();
+  if (!gate.ready) {
+    els.btnStartSort.classList.remove("is-sorting", "is-done");
+    els.btnStartSort.classList.add("vision-locked");
+    els.btnStartSort.disabled = true;
+    els.heroBtnIcon.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>`;
+    els.heroBtnProgress.hidden = true;
+    setProgressRing(gate.total > 0 ? gate.analyzed / gate.total : 0, "#d97706");
+    if (gate.code === "no_key") {
+      els.heroBtnLabel.innerHTML = "Cần bật<br />AI Lớp 2";
+      els.hubSummary.textContent = "Chưa gắn Gemini API Key";
+      els.hubOpHint.textContent = "Bấm nút AI Lớp 2 hoặc chạy setup_key.bat";
+    } else if (gate.code === "analyzing") {
+      els.heroBtnLabel.innerHTML = "AI đang<br />nhìn ảnh...";
+      els.hubSummary.textContent = `Đang phân tích ${gate.analyzed}/${gate.total} tệp`;
+      els.hubOpHint.textContent = "Vui lòng đợi AI Lớp 2 xem xong";
+    } else {
+      els.heroBtnLabel.innerHTML = "Chưa nhìn<br />đủ ảnh AI";
+      els.hubSummary.textContent = `Còn ${gate.missing}/${gate.total} tệp chưa nhìn`;
+      els.hubOpHint.textContent = `Bấm "Nhìn tiếp (+${gate.missing})" ở thanh trên`;
+    }
+    return;
+  }
+
+  els.btnStartSort.classList.remove("is-sorting", "is-done", "vision-locked");
   els.btnStartSort.disabled = totalFiles === 0;
   els.heroBtnIcon.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polygon points="5 3 19 12 5 21 5 3" fill="currentColor" stroke="none"/></svg>`;
   els.heroBtnLabel.innerHTML = "Bắt đầu<br />phân loại";
   els.heroBtnProgress.hidden = true;
   setProgressRing(0, "var(--accent)");
   els.hubSummary.textContent = totalFiles > 0 ? `${totalFiles} tệp → ${folders.length} thư mục` : "Chưa có tệp nào được chọn";
-  els.hubOpHint.textContent = state.opMode === "copy" ? "Chế độ: Sao chép (giữ nguyên gốc)" : "Chế độ: Di chuyển tệp thật";
+  els.hubOpHint.textContent =
+    state.opMode === "copy"
+      ? `Sao chép · AI Lớp 2 (${gate.analyzed}/${gate.total})`
+      : `Di chuyển · AI Lớp 2 (${gate.analyzed}/${gate.total})`;
 }
 
 function setControlsLocked(locked) {
@@ -2242,6 +2386,14 @@ function reassignItemToFolder(fileId, newFolderId) {
 
 async function handleStartSort() {
   if (state.isSorting || !state.scan || !state.plan) return;
+  const gate = getVisionOrganizeGate();
+  if (!gate.ready) {
+    showToast(gate.reason, "warning");
+    if (gate.code === "no_key") {
+      await openProModal(true);
+    }
+    return;
+  }
   closeModal("audit-modal");
   const activeFolders = state.plan.folders.filter((f) => f.enabled && f.file_ids.length > 0);
   if (activeFolders.length === 0) {
@@ -2612,9 +2764,13 @@ async function openAuditModal() {
       els.auditCollisionsSection.innerHTML = "";
     }
 
-    els.auditFooterNote.textContent = report.all_clear
-      ? "Kế hoạch sạch đẹp 100%, sẵn sàng phân loại!"
-      : "Bạn có thể đổi nhóm ngay ở trên rồi bấm Xác nhận an toàn.";
+    const gate = getVisionOrganizeGate();
+    els.btnAuditProceed.disabled = !gate.ready;
+    els.auditFooterNote.textContent = !gate.ready
+      ? gate.reason
+      : report.all_clear
+        ? "Kế hoạch sạch đẹp 100% (AI Lớp 2), sẵn sàng phân loại!"
+        : "Bạn có thể đổi nhóm ngay ở trên rồi bấm Xác nhận an toàn.";
     els.auditModal.hidden = false;
   } catch (err) {
     showToast(err.message || "Không thể chạy kiểm tra chống nhầm.", "error");
@@ -3559,19 +3715,9 @@ function bindEvents() {
     els.btnVisionMode.addEventListener("click", async () => {
       if (state.isSorting || state.vision.busy) return;
       if (!state.vision.status?.configured) {
-        showToast("Nhập Gemini API Key để bật AI Lớp 2 nhìn nội dung ảnh thật.");
-        await openProModal(true);
-        return;
+        showToast("Bắt buộc gắn Gemini API Key để bật AI Lớp 2 trước khi lọc hoặc phân loại.", "warning");
       }
-      state.vision.enabled = !state.vision.enabled;
-      sessionStorage.setItem("lhap_vision_off", state.vision.enabled ? "0" : "1");
-      syncVisionModeUI();
-      showToast(
-        state.vision.enabled
-          ? `Đã bật Lớp 2 · AI Vision (${state.vision.status.model})`
-          : "Tạm chuyển về Lớp 1 · Offline trong phiên này",
-        "success"
-      );
+      await openProModal(true);
     });
   }
 

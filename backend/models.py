@@ -157,6 +157,12 @@ class SuggestionPlan(BaseModel):
     total_assigned: int = 0
     unassigned_count: int = 0
     applied_rules_count: int = 0
+    # v4.1 Strict Layer 2 Vision organize gate
+    vision_required: bool = True
+    vision_ready: bool = False
+    vision_analyzed_count: int = 0
+    vision_missing_count: int = 0
+    vision_block_reason: str = ""
 
 
 class OrganizeFolderSpec(BaseModel):

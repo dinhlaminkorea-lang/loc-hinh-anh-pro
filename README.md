@@ -1,14 +1,15 @@
-# Lọc Hình Ảnh Pro (v4.0 — AI Tự Học & Vision Studio)
+# Lọc Hình Ảnh Pro (v4.1 — AI Lớp 2 Bắt buộc & Cài Key Vĩnh viễn)
 
-Phần mềm phân loại hình ảnh và video thông minh chạy trực tiếp trên máy tính (Windows / macOS / Linux) với giao diện **Studio gọn đẹp 1 hàng tiêu đề**, **AI Vision luôn bật (kèm ghép 3 khung hình video Đầu/Giữa/Cuối)**, **Trí nhớ AI tự học (`learning_memory` — càng dùng càng thông minh)**, hiệu ứng ảnh/video **bay vào từng thư mục đích bằng GPU WAAPI siêu nhẹ** và tối ưu chuyên sâu cho **Sony (ARW / XAVC XML)** & **iPhone (HEIC / Live Photo / ProRAW)**.
+Phần mềm phân loại hình ảnh và video thông minh chạy trực tiếp trên máy tính (Windows / macOS / Linux) với giao diện **Studio gọn đẹp 1 hàng tiêu đề**, **khóa cứng chỉ phân loại khi AI Lớp 2 (Gemini Vision) đã bật & nhìn đủ 100% ảnh/video** (kèm ghép 3 khung hình video Đầu/Giữa/Cuối), **Trí nhớ AI tự học (`learning_memory`)**, hiệu ứng ảnh/video **bay vào từng thư mục đích bằng GPU WAAPI siêu nhẹ** và tối ưu chuyên sâu cho **Sony (ARW / XAVC XML)** & **iPhone (HEIC / Live Photo / ProRAW)**.
 
 ## Tính năng nổi bật
 
-1. **AI Vision luôn bật & Ghép 3 khung hình Video (v4.0)**
-   - **Tự động nhìn ảnh mới khi mở thư mục** (`auto_vision_on_scan` bật sẵn, giới hạn an toàn 40 ảnh đại diện mới mỗi lượt và dùng cache SQLite `vision_cache` để không bao giờ tốn lại lượt cũ). Có thể bật/tắt nhanh bất cứ lúc nào trong **Tùy chọn Pro → AI Nhìn ảnh**.
+1. **AI Lớp 2 bắt buộc & Cài key gốc trên máy (`setup_key.bat` / `setup_key.sh`) (v4.1)**
+   - **Không dùng Lớp 1 đoán mò để xếp tệp**: nếu chưa gắn Gemini API Key hoặc còn ảnh/video chưa được AI Lớp 2 nhìn nội dung thật, nút **Bắt đầu phân loại** và cột thư mục đích sẽ khóa lại để tránh xếp nhầm.
+   - **Cài key 1 lần dùng vĩnh viễn**: chạy `setup_key.bat` (Windows) hoặc `./setup_key.sh` (macOS/Linux) để dán key ngay ngoài trình duyệt — lưu an toàn vào `%APPDATA%\LocHinhAnhPro\vision_config.json`, kho mật khẩu hệ điều hành (nếu có `keyring`), và biến môi trường người dùng `GEMINI_VISION_KEY` trên Windows.
    - **Ghép Storyboard 3 khung hình cho Video**: tự trích khung hình tại `15%`, `50%`, `82%` bằng PyAV `NONKEY` và ghép ngang trước khi gửi Gemini Vision giúp nhận diện nội dung video chuẩn xác hơn nhiều so với 1 frame đầu.
-   - **Trợ lý AI Chat 2 lớp**: Lớp 1 Offline (~1ms, hiểu bí danh Sài Gòn/TP.HCM/ĐL/PQ/ĐN, ngày/tháng/năm, chủ đề, thiết bị/lens) + Lớp 2 Gemini Vision lọc theo vật thể/bối cảnh thật. Ghi nhớ 2–3 lệnh chat gần đây thành nút bấm nhanh và có nút **`×`** xóa nhanh.
-   - **Bảo mật, lưu vĩnh viễn & Tiết kiệm chi phí**: chỉ gửi thumbnail nhỏ `≤384px` với `store=False` (không lưu ảnh gốc lên máy chủ), cặp `RAW+JPG` / `Live Photo` chỉ gửi **1 ảnh đại diện**. API key, cache AI Vision, trí nhớ tự học, quy tắc và lịch sử được lưu **ngoài thư mục app** (`%APPDATA%\LocHinhAnhPro\` trên Windows, `~/Library/Application Support/LocHinhAnhPro/` trên macOS, `~/.config/loc-hinh-anh-pro/` trên Linux) nên không bao giờ mất khi cập nhật hoặc tải bản ZIP mới. Hỗ trợ `Kiểm tra key` trực tiếp và ưu tiên khóa đã lưu trên giao diện.
+   - **Trợ lý AI Chat bằng mắt thật**: lọc theo vật thể/bối cảnh thật + ngày/địa điểm/thiết bị. Ghi nhớ 2–3 lệnh chat gần đây thành nút bấm nhanh và có nút **`×`** xóa nhanh.
+   - **Bảo mật, lưu vĩnh viễn & Tiết kiệm chi phí**: chỉ gửi thumbnail nhỏ `≤384px` với `store=False` (không lưu ảnh gốc lên máy chủ), cặp `RAW+JPG` / `Live Photo` chỉ gửi **1 ảnh đại diện**. Cache AI Vision, trí nhớ tự học, quy tắc và lịch sử cũng lưu **ngoài thư mục app** (`%APPDATA%\LocHinhAnhPro\` / `~/Library/Application Support/LocHinhAnhPro/` / `~/.config/loc-hinh-anh-pro/`) nên không bao giờ mất khi cập nhật hoặc tải bản ZIP mới. Hỗ trợ `Kiểm tra key` trực tiếp và ưu tiên khóa đã lưu.
 
 2. **Trí nhớ AI tự học — Càng dùng càng thông minh (v4.0)**
    - Mỗi khi bạn kéo thả hoặc đổi thư mục cho một ảnh/tài liệu, thông báo hiện ngay nút **Nhớ gu này** (và có nút **Dạy AI nhớ thư mục này** ngay trong cửa sổ xem ảnh Inspector).

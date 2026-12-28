@@ -234,6 +234,13 @@ def save_vision_config(
 
     _write_json_atomic(VISION_CONFIG_FILE, cfg, chmod_secret=True)
 
+    # Mirror into OS Credential Manager / Keyring when available & using default path
+    if VISION_CONFIG_FILE == DEFAULT_VISION_CONFIG_FILE:
+        if clear_key:
+            _delete_keyring_key()
+        elif cfg.get("api_key"):
+            _write_keyring_key(cfg["api_key"])
+
     # Ensure a cleared key never resurrects from legacy repo-local .app_data/vision_config.json
     if clear_key and VISION_CONFIG_FILE == DEFAULT_VISION_CONFIG_FILE and LEGACY_VISION_CONFIG_FILE.exists():
         try:
@@ -247,11 +254,54 @@ def save_vision_config(
     return get_vision_status()
 
 
+REQUIRE_VISION_L2 = True
+KEYRING_SERVICE = "LocHinhAnhPro"
+KEYRING_ACCOUNT = "gemini_api_key"
+
+
+def _keyring_available() -> bool:
+    try:
+        import keyring  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+def _read_keyring_key() -> str:
+    try:
+        import keyring
+        val = keyring.get_password(KEYRING_SERVICE, KEYRING_ACCOUNT) or ""
+        return _clean_api_key(val)
+    except Exception:
+        return ""
+
+
+def _write_keyring_key(key: str) -> bool:
+    try:
+        import keyring
+        keyring.set_password(KEYRING_SERVICE, KEYRING_ACCOUNT, key)
+        return True
+    except Exception:
+        return False
+
+
+def _delete_keyring_key() -> None:
+    try:
+        import keyring
+        keyring.delete_password(KEYRING_SERVICE, KEYRING_ACCOUNT)
+    except Exception:
+        pass
+
+
 def resolve_api_key() -> tuple[str, str]:
-    """Return (api_key, source): saved UI config takes precedence over OS env vars."""
+    """Return (api_key, source): saved UI config -> OS keyring -> OS env vars."""
     cfg_key = load_vision_config().get("api_key") or ""
     if cfg_key:
         return cfg_key, "config"
+    if VISION_CONFIG_FILE == DEFAULT_VISION_CONFIG_FILE:
+        kr_key = _read_keyring_key()
+        if kr_key:
+            return kr_key, "keyring"
     for env_name in ("GEMINI_VISION_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"):
         val = _clean_api_key(os.environ.get(env_name) or "")
         if val:
@@ -274,8 +324,10 @@ def get_vision_status() -> dict:
     return {
         "sdk_installed": sdk_available(),
         "configured": bool(key) and sdk_available(),
+        "require_vision_l2": REQUIRE_VISION_L2,
+        "keyring_available": _keyring_available(),
         "has_key": bool(key),
-        "has_saved_config_key": bool(cfg.get("api_key")),
+        "has_saved_config_key": bool(cfg.get("api_key")) or (source == "keyring"),
         "key_source": source,
         "key_masked": mask_api_key(key),
         "config_path": str(VISION_CONFIG_FILE),
@@ -287,6 +339,48 @@ def get_vision_status() -> dict:
         "auto_vision_limit": cfg["auto_vision_limit"],
         "cache_rows": count_vision_rows(),
     }
+
+
+def check_vision_organize_gate(
+    scan_result: ScanResult,
+    folder_specs: Optional[list] = None,
+) -> tuple[bool, str, int, int]:
+    """Enforce mandatory Layer 2 AI Vision before allowing organization.
+
+    Returns (ok, block_reason, analyzed_count, missing_count).
+    """
+    if folder_specs is not None:
+        wanted: set[str] = set()
+        for fs in folder_specs:
+            fids = getattr(fs, "file_ids", None)
+            if fids is None and isinstance(fs, dict):
+                fids = fs.get("file_ids") or []
+            for fid in fids or []:
+                wanted.add(str(fid))
+        target_items = [it for it in scan_result.items if it.id in wanted] if wanted else list(scan_result.items)
+    else:
+        target_items = list(scan_result.items)
+
+    total = len(target_items)
+    analyzed = sum(1 for it in target_items if it.vision_analyzed)
+    missing = max(0, total - analyzed)
+
+    st = get_vision_status()
+    if not st["configured"]:
+        return (
+            False,
+            "Chưa bật AI Lớp 2 (chưa gắn Gemini API Key). Hệ thống không cho phép phân loại bằng Lớp 1 để tránh xếp nhầm.",
+            analyzed,
+            missing,
+        )
+    if missing > 0:
+        return (
+            False,
+            f"Còn {missing}/{total} tệp chưa được AI Lớp 2 nhìn nội dung thật. Hãy chạy 'Nhìn ảnh AI' cho đủ 100% trước khi phân loại.",
+            analyzed,
+            missing,
+        )
+    return (True, "", analyzed, 0)
 
 
 def test_vision_connection(

@@ -3,10 +3,10 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Lọc Hình Ảnh Pro v4.0 — AI Tự Học &amp; Vision Studio</title>
+  <title>Lọc Hình Ảnh Pro v4.1 — AI Lớp 2 Vision Studio</title>
   <meta
     name="description"
-    content="Phần mềm phân loại hình ảnh và video tốc độ cao, tối ưu cho Sony Alpha (ARW/XAVC XML) và iPhone (HEIC/Live Photo), tích hợp AI Vision nhìn ảnh thật, tự học gu phân loại và kiểm chứng SHA-256."
+    content="Phần mềm phân loại hình ảnh và video tốc độ cao, tối ưu cho Sony Alpha (ARW/XAVC XML) và iPhone (HEIC/Live Photo), bắt buộc AI Lớp 2 (Gemini Vision) nhìn nội dung ảnh thật trước khi phân loại."
   />
   <link
     rel="icon"
@@ -43,7 +43,7 @@
         </div>
         <div class="brand-copy">
           <h1>Lọc Hình Ảnh Pro</h1>
-          <p class="brand-subtitle">Sony · iPhone · v4.0 AI Tự Học</p>
+          <p class="brand-subtitle">Sony · iPhone · v4.1 AI Lớp 2</p>
         </div>
       </div>
 
@@ -202,13 +202,13 @@
           id="btn-vision-mode"
           class="ai-chat-mode-btn"
           type="button"
-          title="Chuyển đổi giữa Lớp 1 (offline siêu tốc) và Lớp 2 (AI Gemini nhìn nội dung ảnh thật)"
+          title="Bắt buộc bật AI Lớp 2 (Gemini Vision) để lọc và phân loại — bấm để cấu hình hoặc kiểm tra khóa"
         >
           <svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z" />
             <circle cx="12" cy="12" r="3" />
           </svg>
-          <span id="vision-mode-label">Lớp 1 · Offline</span>
+          <span id="vision-mode-label">AI Lớp 2 · Bắt buộc</span>
         </button>
         <input
           id="ai-chat-input"
@@ -811,10 +811,10 @@
             </div>
           </div>
           <label class="pro-check-row" style="margin-top:8px">
-            <input id="opt-auto-vision" type="checkbox" checked />
+            <input id="opt-auto-vision" type="checkbox" checked disabled />
             <span>
-              <strong>Tự động AI nhìn ảnh mới khi mở thư mục</strong>
-              <small>Chỉ phân tích tối đa 40 ảnh đại diện mới mỗi lần (dùng cache SQLite, không tốn lại lượt cũ)</small>
+              <strong>Luôn bật: Tự động AI Lớp 2 nhìn ảnh mới khi mở thư mục (Bắt buộc)</strong>
+              <small>Chỉ phân tích tối đa 40 ảnh đại diện mới mỗi lượt (dùng cache SQLite, không tốn lại lượt cũ). Hệ thống không cho chạy bằng Lớp 1.</small>
             </span>
           </label>
         </div>

@@ -1094,6 +1094,87 @@ class TestLocHinhAnhProV30(unittest.TestCase):
                 if orig_gg is not None:
                     os.environ["GOOGLE_API_KEY"] = orig_gg
 
+    def test_v41_strict_layer2_vision_gate_blocks_organize_and_chat(self) -> None:
+        from fastapi import HTTPException
+        from fastapi.responses import StreamingResponse
+        import app as main_app
+        from backend import vision_ai
+        from backend.models import MediaItem, NLFilterRequest, OrganizeFolderSpec, OrganizeRequest, ScanResult, ScanSummary
+        from backend.scanner import SCANS
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tp = Path(tmp)
+            orig_dir = vision_ai.APP_DATA_DIR
+            orig_file = vision_ai.VISION_CONFIG_FILE
+            orig_v = os.environ.pop("GEMINI_VISION_KEY", None)
+            orig_g = os.environ.pop("GEMINI_API_KEY", None)
+            orig_gg = os.environ.pop("GOOGLE_API_KEY", None)
+            vision_ai.APP_DATA_DIR = tp
+            vision_ai.VISION_CONFIG_FILE = tp / "vision_config.json"
+            scan_id = "scan_v41_gate_test"
+            try:
+                it_unseen = MediaItem(
+                    id="g1",
+                    filename="DSC00001.JPG",
+                    path=str(tp / "DSC00001.JPG"),
+                    relative_path="DSC00001.JPG",
+                    media_type="image",
+                    ext=".jpg",
+                    format_label="JPG",
+                    size_bytes=1234,
+                    taken_at="2026-12-01T10:00:00+00:00",
+                    thumbnail_url="/api/thumbnail/g1",
+                    media_url="/api/media/g1",
+                    vision_analyzed=False,
+                )
+                SCANS[scan_id] = ScanResult(
+                    scan_id=scan_id,
+                    root_path=str(tp),
+                    recursive=False,
+                    scanned_at="2026-12-01T10:00:00+00:00",
+                    items=[it_unseen],
+                    summary=ScanSummary(total_files=1, image_count=1, vision_analyzed_count=0),
+                )
+                org_req = OrganizeRequest(
+                    scan_id=scan_id,
+                    mode="copy",
+                    folders=[OrganizeFolderSpec(id="f1", name="Test", file_ids=["g1"])],
+                )
+                # 1. No key -> organize & chat-filter MUST fail with HTTP 400
+                with self.assertRaises(HTTPException) as ctx_org:
+                    main_app.api_organize_stream(org_req)
+                self.assertEqual(ctx_org.exception.status_code, 400)
+
+                with self.assertRaises(HTTPException) as ctx_chat:
+                    main_app.api_chat_filter(NLFilterRequest(scan_id=scan_id, query="lọc ảnh đồ ăn"))
+                self.assertEqual(ctx_chat.exception.status_code, 400)
+
+                # 2. Key configured, item NOT analyzed yet -> organize MUST still fail with HTTP 400
+                vision_ai.save_vision_config(api_key="AIzaValidGateTestKey1234567890")
+                with self.assertRaises(HTTPException) as ctx_unseen:
+                    main_app.api_organize_stream(org_req)
+                self.assertEqual(ctx_unseen.exception.status_code, 400)
+                self.assertIn("1/1", str(ctx_unseen.exception.detail))
+
+                # 3. Item analyzed by Layer 2 -> gate passes & organize returns StreamingResponse
+                it_unseen.vision_analyzed = True
+                ok, reason, an, mn = vision_ai.check_vision_organize_gate(SCANS[scan_id], org_req.folders)
+                self.assertTrue(ok)
+                self.assertEqual(reason, "")
+                self.assertEqual((an, mn), (1, 0))
+                resp = main_app.api_organize_stream(org_req)
+                self.assertIsInstance(resp, StreamingResponse)
+            finally:
+                SCANS.pop(scan_id, None)
+                vision_ai.APP_DATA_DIR = orig_dir
+                vision_ai.VISION_CONFIG_FILE = orig_file
+                if orig_v is not None:
+                    os.environ["GEMINI_VISION_KEY"] = orig_v
+                if orig_g is not None:
+                    os.environ["GEMINI_API_KEY"] = orig_g
+                if orig_gg is not None:
+                    os.environ["GOOGLE_API_KEY"] = orig_gg
+
 
 if __name__ == "__main__":
     unittest.main()
