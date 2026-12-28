@@ -17,6 +17,7 @@ import io
 import json
 import os
 import re
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -75,9 +76,35 @@ CANONICAL_CATEGORIES = [
     "Đồ họa & Khác",
 ]
 
-DEFAULT_BATCH_SIZE = 8
+SPEED_PROFILES: dict[str, dict] = {
+    "turbo": {"batch_size": 12, "concurrency": 4, "label": "Siêu nhanh (4 luồng × 12 ảnh)"},
+    "balanced": {"batch_size": 10, "concurrency": 3, "label": "Cân bằng (3 luồng × 10 ảnh)"},
+    "free_tier": {"batch_size": 8, "concurrency": 1, "label": "Tiết kiệm Free Tier (1 luồng × 8 ảnh)"},
+}
+DEFAULT_SPEED_PROFILE = "turbo"
+DEFAULT_BATCH_SIZE = 12
+DEFAULT_CONCURRENCY = 4
 DEFAULT_MAX_CANDIDATES = 80
 MATCH_SCORE_THRESHOLD = 0.55
+
+_JOBS_LOCK = threading.Lock()
+_ACTIVE_VISION_JOBS: dict[str, threading.Event] = {}
+
+
+def cancel_vision_job(job_id: Optional[str] = None) -> dict:
+    """Cooperatively cancel an active AI Vision scan job (or all active jobs if job_id omitted)."""
+    cancelled_ids: list[str] = []
+    with _JOBS_LOCK:
+        if job_id:
+            ev = _ACTIVE_VISION_JOBS.get(job_id)
+            if ev is not None:
+                ev.set()
+                cancelled_ids.append(job_id)
+        else:
+            for jid, ev in _ACTIVE_VISION_JOBS.items():
+                ev.set()
+                cancelled_ids.append(jid)
+    return {"ok": True, "cancelled": bool(cancelled_ids), "job_ids": cancelled_ids}
 
 _INDEX_BATCH_SCHEMA: dict = {
     "type": "object",
@@ -172,7 +199,9 @@ def load_vision_config() -> dict:
     cfg = {
         "api_key": "",
         "model": DEFAULT_VISION_MODEL,
+        "speed_profile": DEFAULT_SPEED_PROFILE,
         "batch_size": DEFAULT_BATCH_SIZE,
+        "concurrency": DEFAULT_CONCURRENCY,
         "max_candidates": DEFAULT_MAX_CANDIDATES,
         "auto_vision_on_scan": True,
         "auto_vision_limit": 40,
@@ -184,8 +213,13 @@ def load_vision_config() -> dict:
                 cfg["api_key"] = _clean_api_key(str(raw.get("api_key") or ""))
                 m = str(raw.get("model") or DEFAULT_VISION_MODEL).strip()
                 cfg["model"] = m if m in ALLOWED_VISION_MODELS else DEFAULT_VISION_MODEL
-                bs = int(raw.get("batch_size") or DEFAULT_BATCH_SIZE)
+                sp = str(raw.get("speed_profile") or DEFAULT_SPEED_PROFILE).strip()
+                cfg["speed_profile"] = sp if sp in SPEED_PROFILES else DEFAULT_SPEED_PROFILE
+                prof = SPEED_PROFILES[cfg["speed_profile"]]
+                bs = int(raw.get("batch_size") or prof["batch_size"])
                 cfg["batch_size"] = max(1, min(16, bs))
+                cc = int(raw.get("concurrency") or prof["concurrency"])
+                cfg["concurrency"] = max(1, min(6, cc))
                 mc = int(raw.get("max_candidates") or DEFAULT_MAX_CANDIDATES)
                 cfg["max_candidates"] = max(10, min(500, mc))
                 if "auto_vision_on_scan" in raw:
@@ -200,7 +234,9 @@ def load_vision_config() -> dict:
 def save_vision_config(
     api_key: Optional[str] = None,
     model: Optional[str] = None,
+    speed_profile: Optional[str] = None,
     batch_size: Optional[int] = None,
+    concurrency: Optional[int] = None,
     max_candidates: Optional[int] = None,
     auto_vision_on_scan: Optional[bool] = None,
     auto_vision_limit: Optional[int] = None,
@@ -223,8 +259,19 @@ def save_vision_config(
         if m not in ALLOWED_VISION_MODELS:
             raise ValueError(f"Model không hợp lệ. Chọn một trong: {', '.join(ALLOWED_VISION_MODELS)}")
         cfg["model"] = m
+    if speed_profile is not None:
+        sp = speed_profile.strip()
+        if sp not in SPEED_PROFILES:
+            raise ValueError(f"Chế độ tốc độ không hợp lệ. Chọn: {', '.join(SPEED_PROFILES)}")
+        cfg["speed_profile"] = sp
+        if batch_size is None:
+            cfg["batch_size"] = SPEED_PROFILES[sp]["batch_size"]
+        if concurrency is None:
+            cfg["concurrency"] = SPEED_PROFILES[sp]["concurrency"]
     if batch_size is not None:
         cfg["batch_size"] = max(1, min(16, int(batch_size)))
+    if concurrency is not None:
+        cfg["concurrency"] = max(1, min(6, int(concurrency)))
     if max_candidates is not None:
         cfg["max_candidates"] = max(10, min(500, int(max_candidates)))
     if auto_vision_on_scan is not None:
@@ -333,7 +380,10 @@ def get_vision_status() -> dict:
         "config_path": str(VISION_CONFIG_FILE),
         "model": cfg["model"],
         "allowed_models": list(ALLOWED_VISION_MODELS),
+        "speed_profile": cfg["speed_profile"],
+        "speed_profiles": SPEED_PROFILES,
         "batch_size": cfg["batch_size"],
+        "concurrency": cfg["concurrency"],
         "max_candidates": cfg["max_candidates"],
         "auto_vision_on_scan": cfg["auto_vision_on_scan"],
         "auto_vision_limit": cfg["auto_vision_limit"],
@@ -465,35 +515,73 @@ def _strip_json_fences(text: str) -> str:
     return cleaned.strip()
 
 
+def _fast_generation_config(model: str) -> dict:
+    """Return lowest-latency supported thinking_level for classification/OCR extraction."""
+    if model in ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite"):
+        return {"thinking_level": "minimal"}
+    return {"thinking_level": "low"}
+
+
+def _sleep_cancelable(seconds: float, cancel_event: Optional[threading.Event]) -> bool:
+    """Sleep up to `seconds`, returning True if cancelled early."""
+    if cancel_event is None:
+        time.sleep(seconds)
+        return False
+    return cancel_event.wait(timeout=seconds)
+
+
 def _call_interactions_json(
     client,
     model: str,
     input_blocks: list[dict],
     schema: dict,
+    on_rate_limit: Optional[Callable[[], None]] = None,
+    cancel_event: Optional[threading.Event] = None,
 ) -> dict:
     last_exc: Optional[Exception] = None
     interaction = None
+    use_gen_cfg = True
+    gen_cfg = _fast_generation_config(model)
     for attempt in range(3):
+        if cancel_event is not None and cancel_event.is_set():
+            return {}
         try:
-            interaction = client.interactions.create(
-                model=model,
-                store=False,
-                input=input_blocks,
-                response_format={
+            kwargs = {
+                "model": model,
+                "store": False,
+                "input": input_blocks,
+                "response_format": {
                     "type": "text",
                     "mime_type": "application/json",
                     "schema": schema,
                 },
-            )
+            }
+            if use_gen_cfg and gen_cfg:
+                kwargs["generation_config"] = gen_cfg
+            interaction = client.interactions.create(**kwargs)
             break
+        except TypeError as exc:
+            last_exc = exc
+            if use_gen_cfg and "generation_config" in str(exc):
+                use_gen_cfg = False
+                continue
+            raise
         except Exception as exc:
             last_exc = exc
             low = str(exc).lower()
-            is_transient = any(
-                tok in low for tok in ("429", "quota", "rate", "resource_exhausted", "temporarily unavailable")
-            )
+            if use_gen_cfg and ("thinking" in low or "generation_config" in low) and ("400" in low or "invalid" in low or "unsupported" in low):
+                use_gen_cfg = False
+                continue
+            is_rate = any(tok in low for tok in ("429", "quota", "rate", "resource_exhausted"))
+            if is_rate and on_rate_limit is not None:
+                try:
+                    on_rate_limit()
+                except Exception:
+                    pass
+            is_transient = is_rate or ("temporarily unavailable" in low) or ("503" in low)
             if is_transient and attempt < 2:
-                time.sleep(1.2 if attempt == 0 else 2.5)
+                if _sleep_cancelable(1.0 if attempt == 0 else 2.2, cancel_event):
+                    return {}
                 continue
             raise
     if interaction is None and last_exc is not None:
@@ -515,7 +603,10 @@ def _call_interactions_json(
         return {}
 
 
-def _load_thumbnail_b64(item: MediaItem, max_side: int = 384) -> Optional[str]:
+RAW_THUMB_PASSTHROUGH_MAX_BYTES = 65_536
+
+
+def _load_thumbnail_b64(item: MediaItem, max_side: int = 360) -> Optional[str]:
     src: Optional[Path] = THUMB_INDEX.get(item.id)
     if not src or not src.exists():
         cand = FILE_INDEX.get(item.id)
@@ -524,12 +615,23 @@ def _load_thumbnail_b64(item: MediaItem, max_side: int = 384) -> Optional[str]:
         else:
             return None
     try:
+        # Zero-reencode fast path: cached scanner JPEG thumbnails are already <=360px
+        if src.suffix.lower() in {".jpg", ".jpeg"} and src == THUMB_INDEX.get(item.id):
+            try:
+                if src.stat().st_size <= RAW_THUMB_PASSTHROUGH_MAX_BYTES:
+                    return base64.b64encode(src.read_bytes()).decode("ascii")
+            except OSError:
+                pass
+
         with Image.open(src) as img:
             rgb = img.convert("RGB")
-            if max(rgb.size) > max_side:
-                rgb.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
+            w, h = rgb.size
+            # Keep documents/tall screenshots sharper (384px) while regular photos use compact 320px
+            eff_max = 384 if (min(w, h) > 0 and max(w, h) / min(w, h) >= 1.65) else min(max_side, 320)
+            if max(w, h) > eff_max:
+                rgb.thumbnail((eff_max, eff_max), Image.Resampling.BILINEAR)
             buf = io.BytesIO()
-            rgb.save(buf, format="JPEG", quality=80, optimize=True)
+            rgb.save(buf, format="JPEG", quality=74)
             return base64.b64encode(buf.getvalue()).decode("ascii")
     except Exception:
         return None
@@ -584,7 +686,7 @@ def _load_video_storyboard_b64(item: MediaItem) -> Optional[str]:
                         scale = min(target_h / h, max_w / w)
                         nw = max(1, int(round(w * scale)))
                         nh = max(1, int(round(h * scale)))
-                        rgb = rgb.resize((nw, nh), Image.Resampling.LANCZOS)
+                        rgb = rgb.resize((nw, nh), Image.Resampling.BILINEAR)
                         frames.append(rgb)
                     break
 
@@ -602,13 +704,13 @@ def _load_video_storyboard_b64(item: MediaItem) -> Optional[str]:
             x += f.size[0] + gap
 
         buf = io.BytesIO()
-        strip.save(buf, format="JPEG", quality=78, optimize=True)
+        strip.save(buf, format="JPEG", quality=72)
         return base64.b64encode(buf.getvalue()).decode("ascii")
     except Exception:
         return None
 
 
-def _load_visual_payload_b64(item: MediaItem, max_side: int = 384) -> tuple[Optional[str], bool]:
+def _load_visual_payload_b64(item: MediaItem, max_side: int = 360) -> tuple[Optional[str], bool]:
     """Return (jpeg_b64, is_storyboard). Videos prefer 3-frame storyboard with fallback to single thumbnail."""
     if item.media_type == "video":
         sb = _load_video_storyboard_b64(item)
@@ -649,19 +751,64 @@ def _dedupe_by_pair(items: list[MediaItem]) -> tuple[list[MediaItem], dict[str, 
     return reps, rep_map
 
 
-def _persist_and_hydrate(
+def _dedupe_visual_representatives(
+    items: list[MediaItem],
+) -> tuple[list[MediaItem], dict[str, list[MediaItem]], int]:
+    """Collapse BOTH RAW+JPG/Live pairs AND duplicate/burst groups to 1 representative per visual cluster."""
+    from .camera_formats import RAW_EXTS
+
+    pair_reps, pair_map = _dedupe_by_pair(items)
+    dup_clusters: dict[tuple[str, str], list[MediaItem]] = {}
+    unclustered: list[MediaItem] = []
+
+    for rep in pair_reps:
+        if rep.dup_group_id:
+            dup_clusters.setdefault((rep.dup_group_id, rep.media_type), []).append(rep)
+        else:
+            unclustered.append(rep)
+
+    final_reps: list[MediaItem] = []
+    final_map: dict[str, list[MediaItem]] = {}
+    for rep in unclustered:
+        final_reps.append(rep)
+        final_map[rep.id] = list(pair_map.get(rep.id, [rep]))
+
+    for cluster_reps in dup_clusters.values():
+        def _dup_rank(m: MediaItem) -> tuple[int, int, int]:
+            not_best = 0 if m.dup_keep_best else 1
+            is_img = 0 if m.media_type == "image" else 1
+            is_raw = 1 if (m.ext or "").lower() in RAW_EXTS else 0
+            return (not_best, is_img, is_raw)
+
+        ordered = sorted(cluster_reps, key=_dup_rank)
+        winner = ordered[0]
+        merged: list[MediaItem] = []
+        seen_ids: set[str] = set()
+        for r in ordered:
+            for member in pair_map.get(r.id, [r]):
+                if member.id not in seen_ids:
+                    seen_ids.add(member.id)
+                    merged.append(member)
+        final_reps.append(winner)
+        final_map[winner.id] = merged
+
+    saved = max(0, len(items) - len(final_reps))
+    return final_reps, final_map, saved
+
+
+def _build_cache_rows_and_hydrate(
     rep: MediaItem,
     companions: list[MediaItem],
     model: str,
     entry: dict,
-) -> list[MediaItem]:
+) -> tuple[list[MediaItem], list[dict]]:
     cat = str(entry.get("category") or "").strip()
     if cat not in CANONICAL_CATEGORIES:
         cat = rep.content_category if rep.content_category in CANONICAL_CATEGORIES else "Đồ họa & Khác"
     conf = max(0.0, min(1.0, float(entry.get("confidence") or 0.85)))
     caption = str(entry.get("caption_vi") or "").strip()
     tags_raw = entry.get("tags_vi") or []
-    tags = [str(t).strip() for t in tags_raw if str(t).strip()][:10]
+    tags = [str(t).strip() for t in tags_raw if str(t).strip()][:8]
     ocr = str(entry.get("ocr_text") or "").strip()[:400]
 
     rec = {
@@ -690,9 +837,40 @@ def _persist_and_hydrate(
                     "ocr_text": ocr,
                 }
             )
+    return companions, cache_rows
+
+
+def _persist_and_hydrate(
+    rep: MediaItem,
+    companions: list[MediaItem],
+    model: str,
+    entry: dict,
+) -> list[MediaItem]:
+    members, cache_rows = _build_cache_rows_and_hydrate(rep, companions, model, entry)
     if cache_rows:
         put_vision_batch(cache_rows)
-    return companions
+    return members
+
+
+def _persist_batch_results(
+    rep_batch: list[MediaItem],
+    by_id: dict[str, dict],
+    rep_map: dict[str, list[MediaItem]],
+    model: str,
+) -> list[MediaItem]:
+    """Hydrate all items in a batch and flush ONE single batched SQLite transaction."""
+    all_members: list[MediaItem] = []
+    all_cache_rows: list[dict] = []
+    for rep in rep_batch:
+        entry = by_id.get(rep.id)
+        if not entry:
+            continue
+        members, cache_rows = _build_cache_rows_and_hydrate(rep, rep_map.get(rep.id, [rep]), model, entry)
+        all_members.extend(members)
+        all_cache_rows.extend(cache_rows)
+    if all_cache_rows:
+        put_vision_batch(all_cache_rows)
+    return all_members
 
 
 def _unpack_batch_entry(entry: tuple) -> tuple[MediaItem, str, bool]:
@@ -701,10 +879,11 @@ def _unpack_batch_entry(entry: tuple) -> tuple[MediaItem, str, bool]:
     return entry[0], entry[1], False
 
 
-def _build_index_input(batch: list[tuple]) -> list[dict]:
-    mem_prompt = build_few_shot_memory_prompt()
+def _build_index_input(batch: list[tuple], mem_prompt: Optional[str] = None) -> list[dict]:
+    if mem_prompt is None:
+        mem_prompt = build_few_shot_memory_prompt()
     mem_section = (
-        f"\nSổ tay gu phân loại đã học từ người dùng (ưu tiên tuân theo):\n{mem_prompt}\n"
+        f"\nGu đã học (ưu tiên theo):\n{mem_prompt}\n"
         if mem_prompt
         else ""
     )
@@ -712,25 +891,20 @@ def _build_index_input(batch: list[tuple]) -> list[dict]:
         {
             "type": "text",
             "text": (
-                "Bạn là chuyên gia phân loại ảnh & video gia đình tiếng Việt. "
-                "Hãy quan sát kỹ nội dung THẬT bên trong từng ảnh thumbnail dưới đây (không suy đoán từ tên file). "
-                "Trả về JSON theo đúng schema với từng `id` đã cung cấp:\n"
-                "- `category`: chọn 1 trong 6 nhóm chính xác.\n"
-                "- `confidence`: 0.0–1.0.\n"
-                "- `caption_vi`: mô tả ngắn gọn 1 câu tiếng Việt tự nhiên những gì thấy trong ảnh (món ăn, cảnh vật, hành động, vật thể, màu sắc, bối cảnh).\n"
-                "- `tags_vi`: 3–8 từ khóa tiếng Việt ngắn gọn (có dấu) phục vụ tìm kiếm.\n"
-                "- `ocr_text`: chữ/số nổi bật đọc được trên ảnh (nếu có hóa đơn, phiếu lương, màn hình, biển hiệu), ngược lại để rỗng.\n"
+                "Phân loại ảnh/video theo nội dung THẬT (không đoán từ tên file). "
+                "Trả JSON đúng schema cho từng ITEM_ID: "
+                "category (1 trong 6 nhóm), confidence (0-1), "
+                "caption_vi (ngắn gọn ≤12 từ tiếng Việt mô tả đúng thứ thấy trong ảnh), "
+                "tags_vi (3-5 từ khóa tiếng Việt ngắn), "
+                "ocr_text (chữ/số nổi bật nếu có hóa đơn/phiếu/màn hình, else rỗng)."
                 f"{mem_section}"
             ),
         }
     ]
     for raw_entry in batch:
         it, b64, is_sb = _unpack_batch_entry(raw_entry)
-        if it.media_type == "video":
-            kind_lbl = "video — ghép 3 khung hình Đầu/Giữa/Cuối" if is_sb else "video keyframe"
-        else:
-            kind_lbl = "ảnh"
-        blocks.append({"type": "text", "text": f"ITEM_ID={it.id} ({kind_lbl})"})
+        kind_lbl = "video 3 khung" if (it.media_type == "video" and is_sb) else ("video" if it.media_type == "video" else "ảnh")
+        blocks.append({"type": "text", "text": f"ID={it.id} ({kind_lbl})"})
         blocks.append(
             {
                 "type": "image",
@@ -742,10 +916,11 @@ def _build_index_input(batch: list[tuple]) -> list[dict]:
     return blocks
 
 
-def _build_chat_match_input(visual_prompt: str, batch: list[tuple]) -> list[dict]:
-    mem_prompt = build_few_shot_memory_prompt()
+def _build_chat_match_input(visual_prompt: str, batch: list[tuple], mem_prompt: Optional[str] = None) -> list[dict]:
+    if mem_prompt is None:
+        mem_prompt = build_few_shot_memory_prompt()
     mem_section = (
-        f"\nSổ tay gu phân loại đã học từ người dùng (ưu tiên tuân theo):\n{mem_prompt}\n"
+        f"\nGu đã học (ưu tiên theo):\n{mem_prompt}\n"
         if mem_prompt
         else ""
     )
@@ -753,26 +928,18 @@ def _build_chat_match_input(visual_prompt: str, batch: list[tuple]) -> list[dict
         {
             "type": "text",
             "text": (
-                "Bạn là trợ lý AI lọc ảnh bằng mắt thật (tiếng Việt). "
-                f"Yêu cầu nội dung hình ảnh của người dùng: \"{visual_prompt}\".\n"
-                "Hãy quan sát kỹ NỘI DUNG THẬT trong từng ảnh thumbnail dưới đây (KHÔNG dựa vào tên file). "
-                "Với mỗi ITEM_ID, đánh giá ảnh có thực sự khớp yêu cầu hình ảnh không:\n"
-                "- `matches_query`: true chỉ khi nội dung ảnh thực sự đáp ứng rõ yêu cầu.\n"
-                "- `match_score`: 0.0–1.0 (≥0.55 là khớp).\n"
-                "- `match_reason_vi`: lý do ngắn 1 câu tiếng Việt (vì sao khớp hoặc không khớp).\n"
-                "- Đồng thời điền `category`, `confidence`, `caption_vi`, `tags_vi` (3–8 từ), `ocr_text` để lưu cache.\n"
-                "- `suggested_folder_name`: gợi ý 1 tên thư mục tiếng Việt ngắn gọn (2–5 từ, không dấu gạch chéo) mô tả nhóm ảnh này."
+                f"Lọc ảnh theo nội dung THẬT (không dựa tên file). Yêu cầu: \"{visual_prompt}\". "
+                "Với mỗi ID trả về: matches_query (true chỉ khi khớp rõ), match_score (0-1, ≥0.55 khớp), "
+                "match_reason_vi (≤12 từ), category, confidence, caption_vi (≤12 từ), tags_vi (3-5 từ), ocr_text. "
+                "suggested_folder_name: 2-5 từ tiếng Việt không dấu gạch chéo."
                 f"{mem_section}"
             ),
         }
     ]
     for raw_entry in batch:
         it, b64, is_sb = _unpack_batch_entry(raw_entry)
-        if it.media_type == "video":
-            kind_lbl = "video — ghép 3 khung hình Đầu/Giữa/Cuối" if is_sb else "video keyframe"
-        else:
-            kind_lbl = "ảnh"
-        blocks.append({"type": "text", "text": f"ITEM_ID={it.id} ({kind_lbl})"})
+        kind_lbl = "video 3 khung" if (it.media_type == "video" and is_sb) else ("video" if it.media_type == "video" else "ảnh")
+        blocks.append({"type": "text", "text": f"ID={it.id} ({kind_lbl})"})
         blocks.append(
             {
                 "type": "image",
@@ -788,17 +955,92 @@ def _chunk_list(seq: list, size: int) -> list[list]:
     return [seq[i : i + size] for i in range(0, len(seq), size)]
 
 
+def _encode_batch_parallel(rep_batch: list[MediaItem], max_side: int = 360) -> list[tuple[MediaItem, str, bool]]:
+    """Encode thumbnails/storyboards for one batch in parallel across CPU worker threads."""
+    if not rep_batch:
+        return []
+    if len(rep_batch) == 1:
+        b64, is_sb = _load_visual_payload_b64(rep_batch[0], max_side=max_side)
+        return [(rep_batch[0], b64, is_sb)] if b64 else []
+
+    def _one(rep: MediaItem) -> Optional[tuple[MediaItem, str, bool]]:
+        b64, is_sb = _load_visual_payload_b64(rep, max_side=max_side)
+        return (rep, b64, is_sb) if b64 else None
+
+    out: list[tuple[MediaItem, str, bool]] = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(6, len(rep_batch))) as enc_pool:
+        for res in enc_pool.map(_one, rep_batch):
+            if res is not None:
+                out.append(res)
+    return out
+
+
+def estimate_vision_index(
+    scan_result: ScanResult,
+    force: bool = False,
+    limit: Optional[int] = None,
+    model_override: Optional[str] = None,
+) -> dict:
+    """Return fast zero-API pre-scan estimate (unique reps, dedup savings, ETA, approx cost)."""
+    cfg = load_vision_config()
+    model = model_override if (model_override in ALLOWED_VISION_MODELS) else cfg["model"]
+    batch_size = int(cfg["batch_size"])
+    concurrency = int(cfg["concurrency"])
+    speed_profile = str(cfg["speed_profile"])
+
+    total_items = len(scan_result.items)
+    already_cached = sum(1 for it in scan_result.items if it.vision_analyzed)
+    target_items = scan_result.items if force else [it for it in scan_result.items if not it.vision_analyzed]
+    reps, _rep_map, dedup_saved = _dedupe_visual_representatives(target_items)
+    selected_reps = reps[:limit] if (limit is not None and limit > 0) else reps
+    unique_reps = len(selected_reps)
+    batches = (unique_reps + batch_size - 1) // batch_size if unique_reps else 0
+
+    # Conservative rough latency model per batch based on thinking_level='minimal' + parallel workers
+    per_batch_low = 1.6 if model != "gemini-helium" else 2.6
+    per_batch_high = 2.8 if model != "gemini-helium" else 4.5
+    waves = (batches + max(1, concurrency) - 1) // max(1, concurrency) if batches else 0
+    est_low = max(1, int(round(waves * per_batch_low))) if unique_reps else 0
+    est_high = max(est_low, int(round(waves * per_batch_high))) if unique_reps else 0
+
+    # Very rough token cost estimate (~280 input + ~75 output tokens per low-res image)
+    rate_per_img = 0.00008 if model == "gemini-3.1-flash-lite" else (0.00012 if model == "gemini-3.5-flash-lite" else 0.00035)
+    est_cost = round(unique_reps * rate_per_img, 4)
+
+    return {
+        "total_items": total_items,
+        "already_cached": already_cached,
+        "to_analyze_items": len(target_items),
+        "unique_reps": unique_reps,
+        "total_unique_reps": len(reps),
+        "dedup_saved": dedup_saved,
+        "batches": batches,
+        "batch_size": batch_size,
+        "concurrency": concurrency,
+        "speed_profile": speed_profile,
+        "speed_label": SPEED_PROFILES.get(speed_profile, {}).get("label", speed_profile),
+        "model": model,
+        "estimated_seconds_low": est_low,
+        "estimated_seconds_high": est_high,
+        "estimated_cost_usd": est_cost,
+    }
+
+
 def index_scan_vision_stream(
     scan_result: ScanResult,
     force: bool = False,
     model_override: Optional[str] = None,
     limit: Optional[int] = None,
     client_factory: Optional[Callable[[str], object]] = None,
+    job_id: Optional[str] = None,
+    concurrency_override: Optional[int] = None,
 ) -> Iterator[str]:
-    """Stream NDJSON progress while indexing real visual content of scan_result into SQLite vision_cache."""
+    """Stream NDJSON progress with pipelined parallel encoding, adaptive Gemini concurrency, and cancel/resume."""
     cfg = load_vision_config()
     model = model_override if (model_override in ALLOWED_VISION_MODELS) else cfg["model"]
-    batch_size = cfg["batch_size"]
+    batch_size = int(cfg["batch_size"])
+    max_workers = max(1, min(6, int(concurrency_override if concurrency_override is not None else cfg["concurrency"])))
+    run_job_id = (job_id or f"vis_{uuid.uuid4().hex[:10]}").strip()
 
     if client_factory is None:
         if not sdk_available():
@@ -828,7 +1070,7 @@ def index_scan_vision_stream(
         client = client_factory("")
 
     target_items = scan_result.items if force else [it for it in scan_result.items if not it.vision_analyzed]
-    reps, rep_map = _dedupe_by_pair(target_items)
+    reps, rep_map, dedup_saved = _dedupe_visual_representatives(target_items)
     if limit is not None and limit > 0:
         selected_reps = reps[:limit]
         remaining_unanalyzed = max(0, len(reps) - len(selected_reps))
@@ -836,22 +1078,18 @@ def index_scan_vision_stream(
         selected_reps = reps
         remaining_unanalyzed = 0
 
-    encoded: list[tuple[MediaItem, str, bool]] = []
-    for rep in selected_reps:
-        b64, is_sb = _load_visual_payload_b64(rep, max_side=384)
-        if b64:
-            encoded.append((rep, b64, is_sb))
-
-    total_reps = len(encoded)
+    total_reps = len(selected_reps)
     if total_reps == 0:
         apply_learned_memory_to_items(scan_result.items)
         recompute_scan_summary(scan_result)
         yield json.dumps(
             {
                 "type": "done",
+                "job_id": run_job_id,
                 "model": model,
                 "analyzed_count": 0,
                 "total_reps": 0,
+                "dedup_saved": dedup_saved,
                 "remaining_unanalyzed": remaining_unanalyzed,
                 "cache_rows": count_vision_rows(),
                 "scan": scan_result.model_dump(mode="json"),
@@ -860,94 +1098,210 @@ def index_scan_vision_stream(
         ) + "\n"
         return
 
-    batches = _chunk_list(encoded, batch_size)
+    rep_batches = _chunk_list(selected_reps, batch_size)
+    mem_prompt = build_few_shot_memory_prompt()
+    cancel_event = threading.Event()
+    throttle_lock = threading.Lock()
+    active_limit = [min(max_workers, len(rep_batches))]
+
+    def _on_rate_limit() -> None:
+        with throttle_lock:
+            if active_limit[0] > 2:
+                active_limit[0] = 2
+            elif active_limit[0] > 1:
+                active_limit[0] = 1
+
+    with _JOBS_LOCK:
+        _ACTIVE_VISION_JOBS[run_job_id] = cancel_event
+
+    t_start = time.perf_counter()
     yield json.dumps(
         {
             "type": "start",
+            "job_id": run_job_id,
             "model": model,
             "total_reps": total_reps,
-            "batches": len(batches),
+            "batches": len(rep_batches),
+            "dedup_saved": dedup_saved,
+            "concurrency": active_limit[0],
             "remaining_unanalyzed": remaining_unanalyzed,
         },
         ensure_ascii=False,
     ) + "\n"
 
-    def _run_batch(batch: list[tuple[MediaItem, str, bool]]) -> dict:
-        blocks = _build_index_input(batch)
-        return _call_interactions_json(client, model, blocks, _INDEX_BATCH_SCHEMA)
+    def _run_rep_batch(rep_batch: list[MediaItem]) -> tuple[list[MediaItem], dict]:
+        if cancel_event.is_set():
+            return [], {}
+        encoded_batch = _encode_batch_parallel(rep_batch, max_side=360)
+        if not encoded_batch or cancel_event.is_set():
+            return [r for r in rep_batch], {}
+        blocks = _build_index_input(encoded_batch, mem_prompt=mem_prompt)
+        payload = _call_interactions_json(
+            client,
+            model,
+            blocks,
+            _INDEX_BATCH_SCHEMA,
+            on_rate_limit=_on_rate_limit,
+            cancel_event=cancel_event,
+        )
+        return [e[0] for e in encoded_batch], payload
 
     done_reps = 0
     analyzed_members = 0
     errors: list[str] = []
+    was_cancelled = False
+    next_idx = 0
 
     try:
-        if len(batches) >= 2:
-            workers = min(2, len(batches))
-            with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-                future_to_batch = {pool.submit(_run_batch, b): b for b in batches}
-                for fut in concurrent.futures.as_completed(future_to_batch):
-                    batch = future_to_batch[fut]
-                    payload = fut.result()
+        if len(rep_batches) == 1:
+            rep_batch = rep_batches[0]
+            if cancel_event.is_set():
+                was_cancelled = True
+            else:
+                ok_reps, payload = _run_rep_batch(rep_batch)
+                if cancel_event.is_set():
+                    was_cancelled = True
+                else:
                     by_id = {
                         str(e.get("id")): e
                         for e in (payload.get("items") or [])
                         if isinstance(e, dict) and e.get("id")
                     }
-                    for rep, _b64, _is_sb in batch:
-                        entry = by_id.get(rep.id)
-                        if entry:
-                            updated = _persist_and_hydrate(rep, rep_map.get(rep.id, [rep]), model, entry)
-                            analyzed_members += len(updated)
-                        done_reps += 1
+                    updated = _persist_batch_results(ok_reps, by_id, rep_map, model)
+                    analyzed_members += len(updated)
+                    done_reps += len(rep_batch)
+                    elapsed_s = max(0.01, time.perf_counter() - t_start)
+                    ips = done_reps / elapsed_s
+                    eta_s = max(0, int(round((total_reps - done_reps) / max(0.1, ips))))
                     yield json.dumps(
                         {
                             "type": "progress",
+                            "job_id": run_job_id,
                             "done": done_reps,
                             "total": total_reps,
                             "analyzed_members": analyzed_members,
+                            "elapsed_s": round(elapsed_s, 2),
+                            "items_per_sec": round(ips, 1),
+                            "eta_seconds": eta_s,
+                            "active_workers": active_limit[0],
                             "model": model,
                         },
                         ensure_ascii=False,
                     ) + "\n"
         else:
-            batch = batches[0]
-            payload = _run_batch(batch)
-            by_id = {
-                str(e.get("id")): e
-                for e in (payload.get("items") or [])
-                if isinstance(e, dict) and e.get("id")
-            }
-            for rep, _b64, _is_sb in batch:
-                entry = by_id.get(rep.id)
-                if entry:
-                    updated = _persist_and_hydrate(rep, rep_map.get(rep.id, [rep]), model, entry)
-                    analyzed_members += len(updated)
-                done_reps += 1
-            yield json.dumps(
-                {
-                    "type": "progress",
-                    "done": done_reps,
-                    "total": total_reps,
-                    "analyzed_members": analyzed_members,
-                    "model": model,
-                },
-                ensure_ascii=False,
-            ) + "\n"
+            pool = concurrent.futures.ThreadPoolExecutor(max_workers=min(max_workers, len(rep_batches)))
+            in_flight: dict[concurrent.futures.Future, list[MediaItem]] = {}
+            try:
+                while (next_idx < len(rep_batches) or in_flight):
+                    while (
+                        not cancel_event.is_set()
+                        and next_idx < len(rep_batches)
+                        and len(in_flight) < active_limit[0]
+                    ):
+                        rb = rep_batches[next_idx]
+                        next_idx += 1
+                        fut = pool.submit(_run_rep_batch, rb)
+                        in_flight[fut] = rb
+
+                    if not in_flight:
+                        if cancel_event.is_set():
+                            was_cancelled = True
+                        break
+
+                    done_futs, _pending = concurrent.futures.wait(
+                        list(in_flight.keys()),
+                        timeout=0.5,
+                        return_when=concurrent.futures.FIRST_COMPLETED,
+                    )
+                    if not done_futs:
+                        if cancel_event.is_set():
+                            was_cancelled = True
+                            break
+                        continue
+
+                    for fut in done_futs:
+                        rb = in_flight.pop(fut)
+                        ok_reps, payload = fut.result()
+                        if not payload and cancel_event.is_set():
+                            was_cancelled = True
+                            continue
+                        by_id = {
+                            str(e.get("id")): e
+                            for e in (payload.get("items") or [])
+                            if isinstance(e, dict) and e.get("id")
+                        }
+                        # Mutate scan_result & commit ONE single SQLite batch on main generator thread
+                        updated = _persist_batch_results(ok_reps, by_id, rep_map, model)
+                        analyzed_members += len(updated)
+                        done_reps += len(rb)
+
+                        elapsed_s = max(0.01, time.perf_counter() - t_start)
+                        ips = done_reps / elapsed_s
+                        eta_s = max(0, int(round((total_reps - done_reps) / max(0.1, ips))))
+                        with throttle_lock:
+                            curr_w = active_limit[0]
+                        yield json.dumps(
+                            {
+                                "type": "progress",
+                                "job_id": run_job_id,
+                                "done": done_reps,
+                                "total": total_reps,
+                                "analyzed_members": analyzed_members,
+                                "elapsed_s": round(elapsed_s, 2),
+                                "items_per_sec": round(ips, 1),
+                                "eta_seconds": eta_s,
+                                "active_workers": curr_w,
+                                "model": model,
+                            },
+                            ensure_ascii=False,
+                        ) + "\n"
+
+                    if cancel_event.is_set():
+                        was_cancelled = True
+                        break
+            finally:
+                pool.shutdown(wait=not was_cancelled, cancel_futures=was_cancelled)
     except Exception as exc:
         err_msg = _sanitize_error_message(exc, api_key)
         errors.append(err_msg)
         yield json.dumps({"type": "error", "code": "api_error", "message": err_msg}, ensure_ascii=False) + "\n"
         return
+    finally:
+        with _JOBS_LOCK:
+            _ACTIVE_VISION_JOBS.pop(run_job_id, None)
 
     apply_learned_memory_to_items(scan_result.items)
     recompute_scan_summary(scan_result)
+    elapsed_total = round(time.perf_counter() - t_start, 2)
+    still_missing = sum(1 for it in scan_result.items if not it.vision_analyzed)
+    if was_cancelled:
+        yield json.dumps(
+            {
+                "type": "cancelled",
+                "job_id": run_job_id,
+                "model": model,
+                "done": done_reps,
+                "total": total_reps,
+                "analyzed_count": analyzed_members,
+                "remaining_unanalyzed": still_missing,
+                "elapsed_s": elapsed_total,
+                "cache_rows": count_vision_rows(),
+                "scan": scan_result.model_dump(mode="json"),
+            },
+            ensure_ascii=False,
+        ) + "\n"
+        return
+
     yield json.dumps(
         {
             "type": "done",
+            "job_id": run_job_id,
             "model": model,
             "analyzed_count": analyzed_members,
             "total_reps": total_reps,
-            "remaining_unanalyzed": remaining_unanalyzed,
+            "dedup_saved": dedup_saved,
+            "elapsed_s": elapsed_total,
+            "remaining_unanalyzed": max(remaining_unanalyzed, still_missing),
             "cache_rows": count_vision_rows(),
             "errors": errors,
             "scan": scan_result.model_dump(mode="json"),
@@ -965,12 +1319,13 @@ def run_vision_chat_filter_stream(
     use_vision: bool = True,
     client_factory: Optional[Callable[[str], object]] = None,
 ) -> Iterator[str]:
-    """Hybrid Layer 1 metadata pre-filter + Layer 2 Gemini Vision verification stream."""
+    """Hybrid Layer 1 metadata pre-filter + pipelined parallel Layer 2 Gemini Vision verification stream."""
     t0 = time.perf_counter()
     cfg = load_vision_config()
     model = model_override if (model_override in ALLOWED_VISION_MODELS) else cfg["model"]
-    batch_size = cfg["batch_size"]
-    max_candidates = cfg["max_candidates"]
+    batch_size = int(cfg["batch_size"])
+    max_workers = max(1, min(6, int(cfg["concurrency"])))
+    max_candidates = int(cfg["max_candidates"])
 
     if criteria_override is not None:
         criteria = copy.deepcopy(criteria_override)
@@ -1047,7 +1402,7 @@ def run_vision_chat_filter_stream(
                 {
                     "type": "error",
                     "code": "no_api_key",
-                    "message": "Chưa cấu hình Gemini API Key cho Lớp 2 — bấm Tùy chọn Pro → AI Nhìn ảnh để nhập khóa hoặc chuyển về Lớp 1 Offline.",
+                    "message": "Chưa cấu hình Gemini API Key cho Lớp 2 — bấm Tùy chọn Pro → AI Nhìn ảnh để nhập khóa.",
                 },
                 ensure_ascii=False,
             ) + "\n"
@@ -1057,24 +1412,20 @@ def run_vision_chat_filter_stream(
         api_key = ""
         client = client_factory("")
 
-    reps, rep_map = _dedupe_by_pair(candidates)
+    reps, rep_map, dedup_saved = _dedupe_visual_representatives(candidates)
     cached_hits = sum(1 for r in reps if r.vision_analyzed)
     truncated_count = max(0, len(reps) - max_candidates)
     selected_reps = reps[:max_candidates]
+    rep_batches = _chunk_list(selected_reps, batch_size)
+    mem_prompt = build_few_shot_memory_prompt()
 
-    encoded: list[tuple[MediaItem, str, bool]] = []
-    for rep in selected_reps:
-        b64, is_sb = _load_visual_payload_b64(rep, max_side=384)
-        if b64:
-            encoded.append((rep, b64, is_sb))
-
-    batches = _chunk_list(encoded, batch_size)
     yield json.dumps(
         {
             "type": "stage",
             "metadata_candidates": len(candidates),
-            "to_inspect": len(encoded),
-            "batches": len(batches),
+            "to_inspect": len(selected_reps),
+            "batches": len(rep_batches),
+            "dedup_saved": dedup_saved,
             "cached_hits": cached_hits,
             "truncated_count": truncated_count,
             "model": model,
@@ -1087,47 +1438,100 @@ def run_vision_chat_filter_stream(
     updated_map: dict[str, MediaItem] = {}
     suggested_name = ""
     done_reps = 0
+    throttle_lock = threading.Lock()
+    active_limit = [min(max_workers, max(1, len(rep_batches)))]
+
+    def _on_rate_limit() -> None:
+        with throttle_lock:
+            if active_limit[0] > 2:
+                active_limit[0] = 2
+            elif active_limit[0] > 1:
+                active_limit[0] = 1
+
+    def _run_chat_batch(rb: list[MediaItem]) -> tuple[list[MediaItem], dict]:
+        encoded_batch = _encode_batch_parallel(rb, max_side=360)
+        if not encoded_batch:
+            return [], {}
+        blocks = _build_chat_match_input(visual_prompt, encoded_batch, mem_prompt=mem_prompt)
+        payload = _call_interactions_json(
+            client,
+            model,
+            blocks,
+            _CHAT_MATCH_SCHEMA,
+            on_rate_limit=_on_rate_limit,
+        )
+        return [e[0] for e in encoded_batch], payload
+
+    def _apply_chat_payload(ok_reps: list[MediaItem], payload: dict) -> None:
+        nonlocal suggested_name
+        if not suggested_name and payload.get("suggested_folder_name"):
+            suggested_name = str(payload.get("suggested_folder_name") or "").strip()
+        by_id = {
+            str(e.get("id")): e
+            for e in (payload.get("items") or [])
+            if isinstance(e, dict) and e.get("id")
+        }
+        updated_members = _persist_batch_results(ok_reps, by_id, rep_map, model)
+        for um in updated_members:
+            updated_map[um.id] = um
+        for rep in ok_reps:
+            entry = by_id.get(rep.id)
+            if not entry:
+                continue
+            score = float(entry.get("match_score") or 0.0)
+            is_match = bool(entry.get("matches_query")) and score >= MATCH_SCORE_THRESHOLD
+            reason_vi = str(entry.get("match_reason_vi") or "").strip()
+            if is_match:
+                for um in rep_map.get(rep.id, [rep]):
+                    matched_ids_set.add(um.id)
+                    if reason_vi:
+                        um.vision_match_reason = reason_vi
+                        match_reasons[um.id] = reason_vi
 
     try:
-        for batch in batches:
-            blocks = _build_chat_match_input(visual_prompt, batch)
-            payload = _call_interactions_json(client, model, blocks, _CHAT_MATCH_SCHEMA)
-            if not suggested_name and payload.get("suggested_folder_name"):
-                suggested_name = str(payload.get("suggested_folder_name") or "").strip()
-
-            by_id = {
-                str(e.get("id")): e
-                for e in (payload.get("items") or [])
-                if isinstance(e, dict) and e.get("id")
-            }
-            for rep, _b64, _is_sb in batch:
-                entry = by_id.get(rep.id)
-                companions = rep_map.get(rep.id, [rep])
-                if entry:
-                    updated_members = _persist_and_hydrate(rep, companions, model, entry)
-                    for um in updated_members:
-                        updated_map[um.id] = um
-                    score = float(entry.get("match_score") or 0.0)
-                    is_match = bool(entry.get("matches_query")) and score >= MATCH_SCORE_THRESHOLD
-                    reason_vi = str(entry.get("match_reason_vi") or "").strip()
-                    if is_match:
-                        for um in updated_members:
-                            matched_ids_set.add(um.id)
-                            if reason_vi:
-                                um.vision_match_reason = reason_vi
-                                match_reasons[um.id] = reason_vi
-                done_reps += 1
-
-            yield json.dumps(
-                {
-                    "type": "progress",
-                    "done": done_reps,
-                    "total": len(encoded),
-                    "matched_so_far": len(matched_ids_set),
-                    "model": model,
-                },
-                ensure_ascii=False,
-            ) + "\n"
+        if len(rep_batches) <= 1:
+            if rep_batches:
+                ok_reps, payload = _run_chat_batch(rep_batches[0])
+                _apply_chat_payload(ok_reps, payload)
+                done_reps += len(rep_batches[0])
+                yield json.dumps(
+                    {
+                        "type": "progress",
+                        "done": done_reps,
+                        "total": len(selected_reps),
+                        "matched_so_far": len(matched_ids_set),
+                        "model": model,
+                    },
+                    ensure_ascii=False,
+                ) + "\n"
+        else:
+            next_idx = 0
+            in_flight: dict[concurrent.futures.Future, list[MediaItem]] = {}
+            with concurrent.futures.ThreadPoolExecutor(max_workers=min(max_workers, len(rep_batches))) as pool:
+                while next_idx < len(rep_batches) or in_flight:
+                    while next_idx < len(rep_batches) and len(in_flight) < active_limit[0]:
+                        rb = rep_batches[next_idx]
+                        next_idx += 1
+                        in_flight[pool.submit(_run_chat_batch, rb)] = rb
+                    done_futs, _pending = concurrent.futures.wait(
+                        list(in_flight.keys()),
+                        return_when=concurrent.futures.FIRST_COMPLETED,
+                    )
+                    for fut in done_futs:
+                        rb = in_flight.pop(fut)
+                        ok_reps, payload = fut.result()
+                        _apply_chat_payload(ok_reps, payload)
+                        done_reps += len(rb)
+                        yield json.dumps(
+                            {
+                                "type": "progress",
+                                "done": done_reps,
+                                "total": len(selected_reps),
+                                "matched_so_far": len(matched_ids_set),
+                                "model": model,
+                            },
+                            ensure_ascii=False,
+                        ) + "\n"
     except Exception as exc:
         err_msg = _sanitize_error_message(exc, api_key)
         yield json.dumps({"type": "error", "code": "api_error", "message": err_msg}, ensure_ascii=False) + "\n"
@@ -1136,7 +1540,6 @@ def run_vision_chat_filter_stream(
     apply_learned_memory_to_items(scan_result.items)
     recompute_scan_summary(scan_result)
 
-    # Preserve original scan order
     matched_items = [it for it in scan_result.items if it.id in matched_ids_set]
     file_ids = [it.id for it in matched_items]
 
@@ -1180,9 +1583,9 @@ def run_vision_chat_filter_stream(
             is_ai_chat=True,
         )
         trunc_note = f" (đã giới hạn {max_candidates} ứng viên đầu)" if truncated_count > 0 else ""
-        reply = f"Lớp 2 · {len(matched_items)}/{len(encoded)} ảnh khớp → '{folder_name}'{trunc_note}"
+        reply = f"Lớp 2 · {len(matched_items)}/{len(selected_reps)} ảnh khớp → '{folder_name}'{trunc_note}"
     else:
-        relaxed_hint = f"AI đã nhìn {len(encoded)} ảnh nhưng không thấy tấm nào khớp '{visual_prompt[:42]}'."
+        relaxed_hint = f"AI đã nhìn {len(selected_reps)} ảnh nhưng không thấy tấm nào khớp '{visual_prompt[:42]}'."
         reply = relaxed_hint
 
     elapsed_ms = int(round((time.perf_counter() - t0) * 1000))
@@ -1200,7 +1603,7 @@ def run_vision_chat_filter_stream(
         elapsed_ms=elapsed_ms,
         vision_used=True,
         vision_model=model,
-        vision_inspected_count=len(encoded),
+        vision_inspected_count=len(selected_reps),
         vision_cached_hits=cached_hits,
         vision_truncated_count=truncated_count,
         match_reasons=match_reasons,
@@ -1214,3 +1617,4 @@ def run_vision_chat_filter_stream(
         },
         ensure_ascii=False,
     ) + "\n"
+

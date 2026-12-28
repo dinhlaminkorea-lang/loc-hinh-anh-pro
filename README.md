@@ -1,15 +1,23 @@
-# Lọc Hình Ảnh Pro (v4.2 — Windows Desktop App `.exe` & AI Lớp 2 Bắt buộc)
+# Lọc Hình Ảnh Pro (v4.3 — Turbo AI Vision, Desktop `.exe` & Phím tắt Pro)
 
-Phần mềm phân loại hình ảnh và video thông minh chạy trực tiếp trên máy tính (**bản đóng gói Windows Desktop `.exe` gốc Edge WebView2** hoặc Python/Web trên Windows / macOS / Linux) với giao diện **Studio gọn đẹp 1 hàng tiêu đề**, **khóa cứng chỉ phân loại khi AI Lớp 2 (Gemini Vision) đã bật & nhìn đủ 100% ảnh/video** (kèm ghép 3 khung hình video Đầu/Giữa/Cuối), **Trí nhớ AI tự học (`learning_memory`)**, hiệu ứng ảnh/video **bay vào từng thư mục đích bằng GPU WAAPI siêu nhẹ** và tối ưu chuyên sâu cho **Sony (ARW / XAVC XML)** & **iPhone (HEIC / Live Photo / ProRAW)**.
+Phần mềm phân loại hình ảnh và video thông minh chạy trực tiếp trên máy tính (**bản đóng gói Windows Desktop `.exe` gốc Edge WebView2** hoặc Python/Web trên Windows / macOS / Linux) với giao diện **Studio gọn đẹp 1 hàng tiêu đề**, **AI Lớp 2 (Gemini Vision) tăng tốc song song (4 luồng × 12 ảnh + gộp trùng/cặp + nút Dừng/Tiếp tục)**, **Trí nhớ AI tự học (`learning_memory`)**, **kịch bản 1-click Sony/iPhone**, **phím tắt kiểu Lightroom**, hiệu ứng ảnh/video **bay vào từng thư mục đích bằng GPU WAAPI siêu nhẹ** và tối ưu chuyên sâu cho **Sony (ARW / XAVC XML)** & **iPhone (HEIC / Live Photo / ProRAW)**.
 
 ## Tính năng nổi bật
 
-1. **Ứng dụng Desktop gốc Windows (`.exe` · Edge WebView2) (v4.2)**
-   - **Không cần cài Python**: tải `LocHinhAnhPro-Windows-x64.zip` tại [GitHub Releases](https://github.com/dinhlaminkorea-lang/loc-hinh-anh-pro/releases), giải nén và nhấp đúp `LocHinhAnhPro.exe`.
-   - **Tích hợp Windows gốc**: hộp thoại chọn thư mục **Windows Explorer** (`Ctrl+O`), nút **Mở trong Explorer** trên từng thư mục đã xếp, hộp thoại **Save As** gốc khi xuất báo cáo CSV/HTML, và lưu mật khẩu vào **Windows Credential Manager**.
-   - **Icon riêng, ghi log & SSL an toàn**: đi kèm biểu tượng ống kính thương hiệu (`app_icon.ico`), đóng gói chứng chỉ SSL (`certifi`), ghi nhật ký lỗi tại `%APPDATA%\LocHinhAnhPro\desktop.log`.
+1. **Turbo AI Vision & Kiểm soát quét chuyên nghiệp (v4.3)**
+   - **Tăng tốc đọc ảnh 3×–6× (không thêm thư viện ngoài)**: gửi thẳng thumbnail JPEG `≤64KB` không mã hóa lại, gộp cả **cặp RAW+JPG/Live Photo** lẫn **cụm ảnh trùng/burst** thành 1 ảnh đại diện, xử lý song song **4 luồng × 12 ảnh** (tự hạ luồng khi chạm HTTP 429), cấu hình `thinking_level="minimal"`/`"low"`, prompt gọn và ghi cache SQLite theo 1 giao dịch/lô.
+   - **Dự toán trước khi quét lớn (>40 tệp)**: hiển thị số ảnh đại diện, lượt tiết kiệm nhờ dedup/cache, số lô, thời gian dự kiến.
+   - **Nút Dừng / Chạy nối tiếp + ETA**: dừng bất kỳ lúc nào không mất phần đã đọc (tất cả đã lưu cache SQLite); hiển thị tốc độ (`ảnh/giây`) và thời gian còn lại theo thời gian thực.
 
-2. **AI Lớp 2 bắt buộc & Cài key gốc trên máy (`setup_key.bat` / `setup_key.sh`) (v4.1)**
+2. **Ứng dụng Desktop gốc Windows (`.exe` · Edge WebView2) & Tích hợp sâu (v4.2–v4.3)**
+   - **Không cần cài Python**: tải `LocHinhAnhPro-Windows-x64.zip` tại [GitHub Releases](https://github.com/dinhlaminkorea-lang/loc-hinh-anh-pro/releases), giải nén và nhấp đúp `LocHinhAnhPro.exe`.
+   - **Single-Instance & Menu chuột phải Explorer**: nhấp đúp lần 2 tự đưa cửa sổ cũ lên trước; hỗ trợ kéo thả thư mục vào icon `.exe` và công tắc **Thêm vào menu chuột phải Windows Explorer** (HKCU, không cần quyền Admin).
+   - **Kịch bản làm việc 1-click & Thư mục Ghim/Gần đây**: sẵn 3 kịch bản (*Đổ thẻ Sony*, *Dọn kho iPhone/PC*, *Gom hóa đơn & tài liệu*) + tự lưu kịch bản riêng; ghim sao thư mục yêu thích ngay hộp thoại chọn thư mục.
+   - **Phím tắt kiểu Lightroom trong Inspector**: `←`/`→` lướt ảnh mượt (tự nạp trước ảnh kế), `1`–`9` chuyển nhanh thư mục đích, `L` dạy AI nhớ gu, `Space` đóng/mở.
+   - **Thông báo cập nhật gọn nhẹ**: kiểm tra GitHub Releases 1 lần / 24 giờ, không chạy ngầm tốn RAM.
+   - **Tích hợp Windows gốc**: chọn thư mục **Windows Explorer** (`Ctrl+O`), nút **Mở trong Explorer**, hộp thoại **Save As** cho CSV/HTML, lưu key vào **Windows Credential Manager**, icon `.ico`, SSL `certifi`, log `%APPDATA%\LocHinhAnhPro\desktop.log`.
+
+3. **AI Lớp 2 bắt buộc & Cài key gốc trên máy (`setup_key.bat` / `setup_key.sh`) (v4.1)**
    - **Không dùng Lớp 1 đoán mò để xếp tệp**: nếu chưa gắn Gemini API Key hoặc còn ảnh/video chưa được AI Lớp 2 nhìn nội dung thật, nút **Bắt đầu phân loại** và cột thư mục đích sẽ khóa lại để tránh xếp nhầm.
    - **Cài key 1 lần dùng vĩnh viễn**: ngay trong bản Desktop (hoặc chạy `setup_key.bat` / `./setup_key.sh`), dán key từ Google AI Studio (có nút **Lấy key** mở trình duyệt ngay) — lưu an toàn vào **Windows Credential Manager** + `%APPDATA%\LocHinhAnhPro\vision_config.json`.
    - **Ghép Storyboard 3 khung hình cho Video**: tự trích khung hình tại `15%`, `50%`, `82%` bằng PyAV `NONKEY` và ghép ngang trước khi gửi Gemini Vision giúp nhận diện nội dung video chuẩn xác hơn nhiều so với 1 frame đầu.

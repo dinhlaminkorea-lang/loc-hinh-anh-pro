@@ -376,7 +376,9 @@ class NLFilterResponse(BaseModel):
 class VisionConfigRequest(BaseModel):
     api_key: Optional[str] = None
     model: Optional[str] = None
+    speed_profile: Optional[str] = None
     batch_size: Optional[int] = None
+    concurrency: Optional[int] = None
     max_candidates: Optional[int] = None
     auto_vision_on_scan: Optional[bool] = None
     auto_vision_limit: Optional[int] = None
@@ -388,6 +390,18 @@ class VisionIndexRequest(BaseModel):
     force: bool = False
     model: Optional[str] = None
     limit: Optional[int] = None
+    job_id: Optional[str] = None
+
+
+class VisionEstimateRequest(BaseModel):
+    scan_id: str
+    force: bool = False
+    limit: Optional[int] = None
+    model: Optional[str] = None
+
+
+class VisionCancelRequest(BaseModel):
+    job_id: Optional[str] = None
 
 
 class VisionChatFilterRequest(BaseModel):
@@ -408,3 +422,32 @@ class LearnFeedbackRequest(BaseModel):
 
 class RevealPathRequest(BaseModel):
     path: str
+
+
+class PinFolderRequest(BaseModel):
+    path: str
+
+
+class WorkflowProfileRequest(BaseModel):
+    name: str
+    op_mode: str = "move"
+    strategy_mode: str = "smart"
+    isolate_duplicates: bool = True
+    split_raw_jpg: bool = False
+    skip_existing: bool = False
+    rename_template: str = ""
+    dup_sensitivity: str = "balanced"
+
+
+class ExplorerMenuToggleRequest(BaseModel):
+    enabled: bool
+
+
+class UpdatePrefsRequest(BaseModel):
+    enabled: bool
+
+
+class DesktopActivateRequest(BaseModel):
+    token: str
+    open_path: str = ""
+

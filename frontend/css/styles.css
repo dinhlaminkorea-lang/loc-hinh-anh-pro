@@ -4496,3 +4496,323 @@ button {
   color: #ffffff;
   border-color: var(--accent);
 }
+
+/* v4.3 Turbo AI, Presets, Stop, Update Pill, Recent/Pinned & Lightroom Shortcuts */
+.compact-preset-select {
+  height: 28px;
+  width: auto;
+  max-width: 240px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.compact-preset-select:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.update-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(42, 111, 78, 0.35);
+  background: var(--sage-soft);
+  color: var(--sage);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.update-pill-btn::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--sage);
+}
+
+.update-pill-btn[hidden] {
+  display: none;
+}
+
+.vision-stop-btn {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(185, 28, 28, 0.42);
+  background: #fee2e2;
+  color: #b91c1c;
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.vision-stop-btn:hover {
+  background: #b91c1c;
+  color: #ffffff;
+}
+
+.vision-stop-btn[hidden] {
+  display: none;
+}
+
+.recent-folders-section {
+  margin-bottom: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.recent-folder-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.recent-item-btn {
+  flex: 1;
+  min-width: 0;
+}
+
+.recent-item-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.recent-pin-btn {
+  width: 26px;
+  height: 28px;
+  flex-shrink: 0;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+}
+
+.recent-pin-btn:hover {
+  background: var(--bg-hover);
+  color: var(--ink);
+}
+
+.recent-pin-btn.pinned {
+  color: #d97706;
+}
+
+.inspector-preview-shell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+  gap: 6px;
+}
+
+.inspector-nav-btn {
+  position: absolute;
+  top: calc(50% - 14px);
+  transform: translateY(-50%);
+  width: 36px;
+  height: 48px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  background: rgba(24, 24, 27, 0.58);
+  color: #ffffff;
+  font-size: 26px;
+  line-height: 1;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  z-index: 3;
+  transition: background 0.14s ease, opacity 0.14s ease;
+}
+
+.inspector-nav-btn:hover {
+  background: rgba(24, 24, 27, 0.85);
+}
+
+.inspector-nav-btn:disabled {
+  opacity: 0.28;
+  cursor: default;
+}
+
+.inspector-nav-btn.prev {
+  left: 10px;
+}
+
+.inspector-nav-btn.next {
+  right: 10px;
+}
+
+.inspector-shortcut-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  font-size: 11px;
+  color: var(--ink-muted);
+  padding: 2px 6px 0;
+}
+
+.inspector-shortcut-bar kbd {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-subtle);
+  color: var(--ink);
+}
+
+.workflow-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(195px, 1fr));
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.workflow-preset-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  text-align: left;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-canvas);
+  color: var(--ink);
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.workflow-preset-card:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.workflow-preset-card strong {
+  font-size: 12px;
+  font-weight: 700;
+  padding-right: 16px;
+}
+
+.workflow-preset-card small {
+  font-size: 10.5px;
+  line-height: 1.35;
+  color: var(--ink-muted);
+}
+
+.workflow-preset-del {
+  position: absolute;
+  top: 5px;
+  right: 6px;
+  border: none;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+
+.workflow-preset-del:hover {
+  color: #b91c1c;
+}
+
+.save-profile-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.save-profile-row .picker-path-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.vision-estimate-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  padding: 16px 20px;
+}
+
+.estimate-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-hairline);
+}
+
+.estimate-stat span {
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.estimate-stat strong {
+  font-size: 15px;
+  font-weight: 800;
+  color: var(--ink);
+}
+
+.estimate-note {
+  padding: 0 20px 14px;
+  margin: 0;
+  font-size: 12px;
+  color: var(--ink-secondary);
+  line-height: 1.45;
+}
+
+[data-theme="dark"] .compact-preset-select {
+  background: #1b1b20;
+  color: #f4f4f5;
+  border-color: #3f3f46;
+}
+
+[data-theme="dark"] .update-pill-btn {
+  background: rgba(42, 111, 78, 0.24);
+  color: #86efac;
+  border-color: rgba(134, 239, 172, 0.35);
+}
+
+[data-theme="dark"] .vision-stop-btn {
+  background: rgba(185, 28, 28, 0.24);
+  color: #fca5a5;
+  border-color: rgba(252, 165, 165, 0.35);
+}
+
+[data-theme="dark"] .workflow-preset-card,
+[data-theme="dark"] .estimate-stat {
+  background: #1b1b20;
+  border-color: #2f2f37;
+}
+
+[data-theme="dark"] .workflow-preset-card:hover {
+  border-color: var(--accent);
+  background: rgba(217, 78, 40, 0.14);
+}
+

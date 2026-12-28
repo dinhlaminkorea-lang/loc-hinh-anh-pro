@@ -151,11 +151,15 @@ const state = {
     status: null,
     enabled: false,
     busy: false,
+    activeJobId: null,
   },
   learning: {
     count: 0,
     items: [],
   },
+  profiles: [],
+  updateInfo: null,
+  pendingEstimate: null,
   lastMovedFolderByFile: {},
   peekCurrentPath: "",
   desktop: {
@@ -351,6 +355,29 @@ const els = {
   btnVisionGetKey: document.getElementById("btn-vision-get-key"),
   btnPeekOpenExplorer: document.getElementById("btn-peek-open-explorer"),
   btnOpenRootExplorer: document.getElementById("btn-open-root-explorer"),
+  workflowPresetSelect: document.getElementById("workflow-preset-select"),
+  btnUpdatePill: document.getElementById("btn-update-pill"),
+  btnVisionStop: document.getElementById("btn-vision-stop"),
+  optVisionSpeed: document.getElementById("opt-vision-speed"),
+  workflowPresetsGrid: document.getElementById("workflow-presets-grid"),
+  newProfileName: document.getElementById("new-profile-name"),
+  btnSaveProfile: document.getElementById("btn-save-profile"),
+  btnInspectorPrev: document.getElementById("btn-inspector-prev"),
+  btnInspectorNext: document.getElementById("btn-inspector-next"),
+  optExplorerContextMenu: document.getElementById("opt-explorer-context-menu"),
+  explorerMenuNote: document.getElementById("explorer-menu-note"),
+  rowExplorerMenu: document.getElementById("row-explorer-menu"),
+  optAutoUpdateCheck: document.getElementById("opt-auto-update-check"),
+  updateStatusText: document.getElementById("update-status-text"),
+  btnCheckUpdateNow: document.getElementById("btn-check-update-now"),
+  estimateModal: document.getElementById("vision-estimate-modal"),
+  estUniqueReps: document.getElementById("est-unique-reps"),
+  estDedupSaved: document.getElementById("est-dedup-saved"),
+  estBatches: document.getElementById("est-batches"),
+  estEta: document.getElementById("est-eta"),
+  estCostNote: document.getElementById("est-cost-note"),
+  estModelLabel: document.getElementById("est-model-label"),
+  btnEstimateConfirm: document.getElementById("btn-estimate-confirm"),
 };
 
 const choreographer = new FlightChoreographer(
@@ -505,7 +532,194 @@ const folderPicker = new FolderPicker({
       await loadAndScan(chosen);
     }
   },
+  onTogglePin: async (path) => {
+    try {
+      const res = await API.pinFolder(path);
+      showToast(res.pinned ? "Đã ghim thư mục yêu thích!" : "Đã bỏ ghim thư mục.");
+      return res;
+    } catch (err) {
+      showToast(err.message || "Không thể ghim thư mục.", "error");
+      return null;
+    }
+  },
 });
+
+async function refreshWorkflowProfiles() {
+  try {
+    const res = await API.getProfiles();
+    state.profiles = res.profiles || [];
+    renderWorkflowProfilesUI();
+  } catch (_) {}
+}
+
+function renderWorkflowProfilesUI() {
+  if (els.workflowPresetSelect) {
+    const cur = els.workflowPresetSelect.value;
+    els.workflowPresetSelect.innerHTML = `<option value="">Kịch bản...</option>`;
+    for (const p of state.profiles) {
+      const opt = document.createElement("option");
+      opt.value = p.id;
+      opt.textContent = p.name;
+      els.workflowPresetSelect.appendChild(opt);
+    }
+    if (cur && state.profiles.some((p) => p.id === cur)) {
+      els.workflowPresetSelect.value = cur;
+    }
+  }
+  if (els.workflowPresetsGrid) {
+    els.workflowPresetsGrid.innerHTML = "";
+    for (const p of state.profiles) {
+      const card = document.createElement("div");
+      card.className = "workflow-preset-card";
+      card.setAttribute("role", "button");
+      card.tabIndex = 0;
+      card.innerHTML = `
+        <strong>${escapeHtml(p.name)}</strong>
+        <small>${escapeHtml(p.description || "")}</small>
+        ${!p.builtin ? `<button type="button" class="workflow-preset-del" title="Xóa kịch bản này">×</button>` : ""}
+      `;
+      card.addEventListener("click", async (e) => {
+        if (e.target.closest(".workflow-preset-del")) return;
+        await applyWorkflowProfile(p);
+      });
+      card.addEventListener("keydown", async (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          await applyWorkflowProfile(p);
+        }
+      });
+      const delBtn = card.querySelector(".workflow-preset-del");
+      if (delBtn) {
+        delBtn.addEventListener("click", async (e) => {
+          e.stopPropagation();
+          try {
+            const resp = await API.deleteProfile(p.id);
+            state.profiles = resp.profiles || [];
+            renderWorkflowProfilesUI();
+            showToast(`Đã xóa kịch bản "${p.name}".`);
+          } catch (err) {
+            showToast(err.message || "Không xóa được kịch bản.", "error");
+          }
+        });
+      }
+      els.workflowPresetsGrid.appendChild(card);
+    }
+  }
+}
+
+async function applyWorkflowProfile(profile) {
+  if (!profile || state.isSorting) return;
+  const sensChanged = profile.dup_sensitivity && profile.dup_sensitivity !== state.proOptions.dupSensitivity;
+  state.opMode = profile.op_mode === "copy" ? "copy" : "move";
+  state.strategyMode = profile.strategy_mode || "smart";
+  state.proOptions.isolateDuplicates = Boolean(profile.isolate_duplicates);
+  state.proOptions.splitRawJpg = Boolean(profile.split_raw_jpg);
+  state.proOptions.skipExisting = Boolean(profile.skip_existing);
+  state.proOptions.renameTemplate = String(profile.rename_template || "");
+  state.proOptions.dupSensitivity = String(profile.dup_sensitivity || "balanced");
+
+  localStorage.setItem("lhap_isolate_dup", state.proOptions.isolateDuplicates ? "1" : "0");
+  localStorage.setItem("lhap_split_raw", state.proOptions.splitRawJpg ? "1" : "0");
+  localStorage.setItem("lhap_skip_existing", state.proOptions.skipExisting ? "1" : "0");
+  localStorage.setItem("lhap_rename_tpl", state.proOptions.renameTemplate);
+  localStorage.setItem("lhap_dup_sens", state.proOptions.dupSensitivity);
+
+  // Sync segmented Move/Copy UI & strategy tab buttons
+  document.querySelectorAll(".seg-btn[data-op]").forEach((b) => {
+    const active = b.dataset.op === state.opMode;
+    b.classList.toggle("active", active);
+    b.setAttribute("aria-checked", active ? "true" : "false");
+  });
+  document.querySelectorAll(".strategy-btn").forEach((b) => {
+    const active = b.dataset.mode === state.strategyMode;
+    b.classList.toggle("active", active);
+    b.setAttribute("aria-selected", active ? "true" : "false");
+  });
+  if (els.optIsolateDup) els.optIsolateDup.checked = state.proOptions.isolateDuplicates;
+  if (els.optSplitRawJpg) els.optSplitRawJpg.checked = state.proOptions.splitRawJpg;
+  if (els.optSkipExisting) els.optSkipExisting.checked = state.proOptions.skipExisting;
+  if (els.optDupSensitivity) els.optDupSensitivity.value = state.proOptions.dupSensitivity;
+  if (els.workflowPresetSelect) els.workflowPresetSelect.value = profile.id;
+  updateProStatusChip();
+  showToast(`Đã áp dụng kịch bản: ${profile.name}`, "success");
+
+  if (sensChanged && state.currentPath) {
+    await loadAndScan(state.currentPath);
+  } else if (state.scan) {
+    await requestPlan(state.strategyMode, state.dateGranularity);
+  }
+}
+
+async function checkAppUpdates(force = false) {
+  try {
+    const info = await API.checkUpdate(force);
+    state.updateInfo = info;
+    if (els.optAutoUpdateCheck && typeof info.enabled === "boolean") {
+      els.optAutoUpdateCheck.checked = info.enabled;
+    }
+    if (els.updateStatusText) {
+      els.updateStatusText.textContent = info.message || `Phiên bản hiện tại: v${info.current_version || "4.3.0"}`;
+    }
+    if (els.btnUpdatePill) {
+      if (info.update_available && info.latest_version) {
+        els.btnUpdatePill.textContent = `Có bản v${info.latest_version}`;
+        els.btnUpdatePill.hidden = false;
+      } else {
+        els.btnUpdatePill.hidden = true;
+      }
+    }
+    if (force && info.message) {
+      showToast(info.message, info.update_available ? "success" : "default");
+    }
+  } catch (_) {}
+}
+
+async function refreshExplorerMenuUI() {
+  if (!els.optExplorerContextMenu) return;
+  try {
+    const st = await API.getExplorerMenuStatus();
+    if (!st.supported) {
+      els.optExplorerContextMenu.checked = false;
+      els.optExplorerContextMenu.disabled = true;
+      if (els.explorerMenuNote) {
+        els.explorerMenuNote.textContent = "Tính năng menu chuột phải Explorer chỉ hoạt động khi chạy trên máy Windows.";
+      }
+    } else {
+      els.optExplorerContextMenu.disabled = false;
+      els.optExplorerContextMenu.checked = Boolean(st.installed);
+      if (els.explorerMenuNote) {
+        els.explorerMenuNote.textContent = "Nhấp chuột phải bất kỳ thư mục ảnh nào → \"Phân loại bằng Lọc Hình Ảnh Pro\" (không cần quyền Admin).";
+      }
+    }
+  } catch (_) {}
+}
+
+function getInspectorSequence() {
+  if (Array.isArray(state.filteredCache) && state.filteredCache.length > 0) {
+    return state.filteredCache;
+  }
+  return state.scan?.items || [];
+}
+
+function preloadInspectorNeighbors(currentIdx, seq) {
+  for (const offset of [-1, 1]) {
+    const neighbor = seq[currentIdx + offset];
+    if (neighbor && neighbor.media_type !== "video" && neighbor.media_url) {
+      const img = new Image();
+      img.src = neighbor.media_url;
+    }
+  }
+}
+
+function navigateInspector(delta) {
+  if (!state.inspectedItemId) return;
+  const seq = getInspectorSequence();
+  const idx = seq.findIndex((it) => it.id === state.inspectedItemId);
+  if (idx === -1) return;
+  const nextIdx = idx + delta;
+  if (nextIdx < 0 || nextIdx >= seq.length) return;
+  openInspector(seq[nextIdx].id);
+}
 
 function applyTheme(theme) {
   const isDark = theme === "dark";
@@ -1107,6 +1321,12 @@ function syncVisionModeUI() {
   if (els.optVisionModel && status?.model) {
     els.optVisionModel.value = status.model;
   }
+  if (els.optVisionSpeed && status?.speed_profile) {
+    els.optVisionSpeed.value = status.speed_profile;
+  }
+  if (els.btnVisionStop) {
+    els.btnVisionStop.hidden = !state.vision.busy;
+  }
   if (els.optVisionMaxCandidates && status?.max_candidates) {
     const mcVal = String(status.max_candidates);
     if ([...els.optVisionMaxCandidates.options].some((o) => o.value === mcVal)) {
@@ -1359,7 +1579,7 @@ function mergeUpdatedScanItems(updatedItems, summary) {
   syncVisionModeUI();
 }
 
-async function runVisionIndex(force = false, limit = null, silentAuto = false) {
+async function runVisionIndex(force = false, limit = null, silentAuto = false, skipEstimate = false) {
   if (!state.scan || state.isSorting || state.vision.busy) return;
   if (!state.vision.status?.configured) {
     if (!silentAuto) {
@@ -1369,35 +1589,75 @@ async function runVisionIndex(force = false, limit = null, silentAuto = false) {
     return;
   }
 
+  // Show quick estimate modal when manually indexing a large folder (>40 unique reps)
+  if (!silentAuto && !skipEstimate && els.estimateModal) {
+    try {
+      const est = await API.estimateVision(
+        state.scan.scan_id,
+        force,
+        limit,
+        state.vision.status?.model || null
+      );
+      if (est && est.unique_reps > 40) {
+        state.pendingEstimate = { force, limit };
+        if (els.estUniqueReps) els.estUniqueReps.textContent = `${est.unique_reps} tệp`;
+        if (els.estDedupSaved) els.estDedupSaved.textContent = `${est.dedup_saved} lượt gửi`;
+        if (els.estBatches) els.estBatches.textContent = `${est.batches} lô · ${est.concurrency} luồng`;
+        if (els.estEta) els.estEta.textContent = `~${est.estimated_seconds_low}–${est.estimated_seconds_high}s`;
+        if (els.estModelLabel) els.estModelLabel.textContent = `${est.model} · ~$${est.estimated_cost_usd}`;
+        closeModal("pro-modal");
+        els.estimateModal.hidden = false;
+        return;
+      }
+    } catch (_) {
+      // Proceed cleanly if estimate endpoint is unreachable
+    }
+  }
+
+  const jobId = `vis_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
   state.vision.busy = true;
+  state.vision.activeJobId = jobId;
   if (els.btnVisionIndex) els.btnVisionIndex.disabled = true;
   if (els.btnVisionIndexModal) els.btnVisionIndexModal.disabled = true;
+  if (els.btnVisionStop) {
+    els.btnVisionStop.disabled = false;
+    els.btnVisionStop.hidden = false;
+  }
   if (!silentAuto) closeModal("pro-modal");
   const prevSummary = els.aiSummaryText.textContent;
   els.aiSummaryText.textContent = silentAuto
-    ? "AI Vision đang tự nhìn ảnh mới trong nền (store=False)..."
-    : "Đang khởi động AI Vision Lớp 2 (gửi thumbnail ≤384px / 3 khung video)...";
+    ? "AI Vision đang tự nhìn ảnh mới siêu tốc trong nền (store=False)..."
+    : "Đang khởi động AI Vision Lớp 2 tăng tốc song song...";
   try {
     let finalDone = null;
+    let cancelledEvt = null;
     await API.visionIndexStream(
       state.scan.scan_id,
       force,
       state.vision.status?.model || null,
       (evt) => {
         if (evt.type === "start") {
-          els.aiSummaryText.textContent = `AI Vision (${evt.model}): đang nhìn ${evt.total_reps} tệp đại diện (${evt.batches} lô)...`;
+          const savedTxt = evt.dedup_saved > 0 ? ` · đã gộp ${evt.dedup_saved} trùng/cặp` : "";
+          const wTxt = evt.concurrency > 1 ? ` · ${evt.concurrency} luồng` : "";
+          els.aiSummaryText.textContent = `AI Vision (${evt.model}): đang nhìn ${evt.total_reps} tệp đại diện (${evt.batches} lô${wTxt}${savedTxt})...`;
         } else if (evt.type === "progress") {
-          els.aiSummaryText.textContent = `AI Vision: đã nhìn ${evt.done}/${evt.total} tệp đại diện (cập nhật ${evt.analyzed_members} tệp)...`;
+          const spd = evt.items_per_sec ? ` · ${evt.items_per_sec} ảnh/giây` : "";
+          const eta = evt.eta_seconds > 0 ? ` · còn ~${evt.eta_seconds}s` : "";
+          els.aiSummaryText.textContent = `AI Vision: ${evt.done}/${evt.total} đại diện (cập nhật ${evt.analyzed_members} tệp${spd}${eta})...`;
         } else if (evt.type === "error") {
           throw new Error(evt.message);
+        } else if (evt.type === "cancelled") {
+          cancelledEvt = evt;
         } else if (evt.type === "done") {
           finalDone = evt;
         }
       },
-      limit
+      limit,
+      jobId
     );
-    if (finalDone?.scan) {
-      state.scan = finalDone.scan;
+    const completed = finalDone || cancelledEvt;
+    if (completed?.scan) {
+      state.scan = completed.scan;
       renderHeaderStats();
       if (!state.aiChat.active) {
         await requestPlan(state.strategyMode, state.dateGranularity);
@@ -1406,15 +1666,22 @@ async function runVisionIndex(force = false, limit = null, silentAuto = false) {
         renderFoldersList();
       }
       await refreshVisionStatus();
-      const rem = finalDone.remaining_unanalyzed || 0;
-      const remTxt = rem > 0 ? ` · còn ${rem} ảnh chưa nhìn (bấm "Nhìn tiếp" khi cần)` : "";
-      if (finalDone.analyzed_count > 0) {
-        showToast(
-          `AI Vision đã nhìn xong ${finalDone.analyzed_count} tệp và lưu cache${remTxt}!`,
-          "success"
-        );
-      } else if (!silentAuto) {
-        showToast("Tất cả ảnh/video trong thư mục này đã được AI nhìn và lưu cache rồi!", "success");
+      const rem = completed.remaining_unanalyzed || 0;
+      if (cancelledEvt) {
+        const msg = `Đã tạm dừng AI Vision (đã lưu ${cancelledEvt.analyzed_count || 0} tệp vào cache · còn ${rem} chưa nhìn — bấm "Nhìn tiếp" để chạy nối tiếp).`;
+        els.aiSummaryText.textContent = msg;
+        showToast(msg, "warning");
+      } else {
+        const remTxt = rem > 0 ? ` · còn ${rem} ảnh chưa nhìn (bấm "Nhìn tiếp" khi cần)` : "";
+        const timeTxt = finalDone.elapsed_s ? ` trong ${finalDone.elapsed_s}s` : "";
+        if (finalDone.analyzed_count > 0) {
+          showToast(
+            `AI Vision đã nhìn xong ${finalDone.analyzed_count} tệp${timeTxt} và lưu cache${remTxt}!`,
+            "success"
+          );
+        } else if (!silentAuto) {
+          showToast("Tất cả ảnh/video trong thư mục này đã được AI nhìn và lưu cache rồi!", "success");
+        }
       }
     }
   } catch (err) {
@@ -1426,8 +1693,13 @@ async function runVisionIndex(force = false, limit = null, silentAuto = false) {
     }
   } finally {
     state.vision.busy = false;
+    state.vision.activeJobId = null;
     if (els.btnVisionIndex) els.btnVisionIndex.disabled = false;
     if (els.btnVisionIndexModal) els.btnVisionIndexModal.disabled = false;
+    if (els.btnVisionStop) {
+      els.btnVisionStop.hidden = true;
+      els.btnVisionStop.disabled = false;
+    }
     syncVisionModeUI();
   }
 }
@@ -2987,7 +3259,17 @@ async function openProModal(focusVision = false) {
   if (els.btnVisionToggleKey) {
     els.btnVisionToggleKey.textContent = "Hiện";
   }
-  await Promise.all([renderRulesList(), refreshCacheStats(), refreshVisionStatus(), refreshLearningMemory()]);
+  await Promise.all([
+    renderRulesList(),
+    refreshCacheStats(),
+    refreshVisionStatus(),
+    refreshLearningMemory(),
+    refreshWorkflowProfiles(),
+    refreshExplorerMenuUI(),
+  ]);
+  if (els.optVisionSpeed) {
+    els.optVisionSpeed.value = state.vision.status?.speed_profile || "turbo";
+  }
   els.proModal.hidden = false;
   const bodyEl = els.proModal.querySelector(".pro-modal-body");
   if (focusVision === "learning" && els.proLearningCard) {
@@ -3008,10 +3290,21 @@ async function openProModal(focusVision = false) {
 function openInspector(fileId) {
   const item = (state.scan?.items || []).find((x) => x.id === fileId);
   if (!item) return;
+  const prevVid = els.inspectorPreviewWrap.querySelector("video");
+  if (prevVid) {
+    try { prevVid.pause(); } catch (_) {}
+  }
   state.inspectedItemId = fileId;
 
+  const seq = getInspectorSequence();
+  const idx = seq.findIndex((it) => it.id === fileId);
+  const posLabel = idx >= 0 ? ` · ${idx + 1}/${seq.length}` : "";
+
   els.inspectorTitle.textContent = item.filename;
-  els.inspectorSubtitle.textContent = `${item.format_label} · ${formatBytes(item.size_bytes)} · ${item.width}×${item.height} px`;
+  els.inspectorSubtitle.textContent = `${item.format_label} · ${formatBytes(item.size_bytes)} · ${item.width}×${item.height} px${posLabel}`;
+  if (els.btnInspectorPrev) els.btnInspectorPrev.disabled = idx <= 0;
+  if (els.btnInspectorNext) els.btnInspectorNext.disabled = idx < 0 || idx >= seq.length - 1;
+  if (idx >= 0) preloadInspectorNeighbors(idx, seq);
 
   els.inspectorPreviewWrap.innerHTML = "";
   if (item.media_type === "video") {
@@ -3538,16 +3831,79 @@ function bindEvents() {
     });
   });
   window.addEventListener("keydown", async (e) => {
+    const allModals = [
+      "vision-estimate-modal",
+      "dedup-modal",
+      "pro-modal",
+      "audit-modal",
+      "inspector-modal",
+      "folder-peek-modal",
+      "folder-modal",
+    ];
     if (e.key === "Escape") {
-      ["dedup-modal", "pro-modal", "audit-modal", "inspector-modal", "folder-peek-modal", "folder-modal"].forEach(closeModal);
+      allModals.forEach(closeModal);
       return;
     }
+
+    const activeTag = document.activeElement?.tagName?.toLowerCase() || "";
+    const inField = ["input", "textarea", "select"].includes(activeTag);
+    const anyOtherModalOpen = allModals
+      .filter((id) => id !== "inspector-modal")
+      .some((id) => !document.getElementById(id)?.hidden);
+
+    // Lightroom-style shortcuts while Inspector is open
+    if (!els.inspectorModal.hidden && !anyOtherModalOpen && !inField) {
+      if (e.key === "ArrowRight") {
+        e.preventDefault();
+        navigateInspector(1);
+        return;
+      }
+      if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        navigateInspector(-1);
+        return;
+      }
+      if (e.key === " ") {
+        e.preventDefault();
+        closeModal("inspector-modal");
+        return;
+      }
+      if (e.key.toLowerCase() === "l" && state.inspectedItemId) {
+        e.preventDefault();
+        const fld = state.fileToFolder[state.inspectedItemId];
+        if (fld) {
+          await teachAiFromMove([state.inspectedItemId], fld.name);
+          openInspector(state.inspectedItemId);
+        }
+        return;
+      }
+      if (/^[1-9]$/.test(e.key) && state.inspectedItemId) {
+        const target = state.plan?.folders?.[Number(e.key) - 1];
+        if (target) {
+          e.preventDefault();
+          reassignItemToFolder(state.inspectedItemId, target.id);
+          openInspector(state.inspectedItemId);
+          showToast(`Đã chuyển → ${target.name} (bấm L để nhớ gu)`);
+        }
+        return;
+      }
+    }
+
+    // Space outside modals opens Inspector on selected or first visible item
+    const anyModalOpen = allModals.some((id) => !document.getElementById(id)?.hidden);
+    if (!anyModalOpen && !inField && activeTag !== "button" && !state.isSorting && e.key === " ") {
+      const seq = getInspectorSequence();
+      const firstSelected = state.selectedIds.size > 0 ? [...state.selectedIds][0] : null;
+      const targetId = firstSelected || seq[0]?.id;
+      if (targetId) {
+        e.preventDefault();
+        openInspector(targetId);
+      }
+      return;
+    }
+
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "o") {
-      const activeTag = document.activeElement?.tagName?.toLowerCase() || "";
-      const anyModalOpen = ["dedup-modal", "pro-modal", "audit-modal", "inspector-modal", "folder-peek-modal", "folder-modal"].some(
-        (id) => !document.getElementById(id)?.hidden
-      );
-      if (anyModalOpen || ["input", "textarea", "select"].includes(activeTag) || state.isSorting) return;
+      if (anyModalOpen || inField || state.isSorting) return;
       e.preventDefault();
       if (getDesktopBridge()?.pick_folder) {
         const chosen = await pickNativeFolder(state.currentPath);
@@ -3557,6 +3913,102 @@ function bindEvents() {
       }
     }
   });
+
+  if (els.btnInspectorPrev) {
+    els.btnInspectorPrev.addEventListener("click", () => navigateInspector(-1));
+  }
+  if (els.btnInspectorNext) {
+    els.btnInspectorNext.addEventListener("click", () => navigateInspector(1));
+  }
+  if (els.workflowPresetSelect) {
+    els.workflowPresetSelect.addEventListener("change", async () => {
+      const pid = els.workflowPresetSelect.value;
+      if (!pid) return;
+      const profile = state.profiles.find((p) => p.id === pid);
+      if (profile) await applyWorkflowProfile(profile);
+    });
+  }
+  if (els.btnSaveProfile) {
+    els.btnSaveProfile.addEventListener("click", async () => {
+      const name = (els.newProfileName?.value || "").trim();
+      if (!name) {
+        showToast("Hãy nhập tên kịch bản trước khi lưu.", "warning");
+        els.newProfileName?.focus();
+        return;
+      }
+      try {
+        const res = await API.saveProfile({
+          name,
+          op_mode: state.opMode,
+          strategy_mode: state.strategyMode,
+          isolate_duplicates: els.optIsolateDup ? els.optIsolateDup.checked : state.proOptions.isolateDuplicates,
+          split_raw_jpg: els.optSplitRawJpg ? els.optSplitRawJpg.checked : state.proOptions.splitRawJpg,
+          skip_existing: els.optSkipExisting ? els.optSkipExisting.checked : state.proOptions.skipExisting,
+          rename_template:
+            els.optRenamePreset?.value === "custom"
+              ? (els.optRenameCustom?.value || "").trim()
+              : (els.optRenamePreset?.value ?? state.proOptions.renameTemplate),
+          dup_sensitivity: els.optDupSensitivity?.value || state.proOptions.dupSensitivity,
+        });
+        state.profiles = res.profiles || [];
+        if (els.newProfileName) els.newProfileName.value = "";
+        renderWorkflowProfilesUI();
+        showToast(`Đã lưu kịch bản "${name}"!`, "success");
+      } catch (err) {
+        showToast(err.message || "Không lưu được kịch bản.", "error");
+      }
+    });
+  }
+  if (els.btnVisionStop) {
+    els.btnVisionStop.addEventListener("click", async () => {
+      els.btnVisionStop.disabled = true;
+      els.btnVisionStop.textContent = "Đang dừng...";
+      try {
+        await API.cancelVision(state.vision.activeJobId);
+      } catch (_) {}
+      window.setTimeout(() => {
+        if (els.btnVisionStop) els.btnVisionStop.textContent = "Dừng";
+      }, 1500);
+    });
+  }
+  if (els.btnEstimateConfirm) {
+    els.btnEstimateConfirm.addEventListener("click", () => {
+      const pending = state.pendingEstimate || { force: false, limit: null };
+      state.pendingEstimate = null;
+      closeModal("vision-estimate-modal");
+      runVisionIndex(pending.force, pending.limit, false, true);
+    });
+  }
+  if (els.btnUpdatePill) {
+    els.btnUpdatePill.addEventListener("click", () => {
+      const url = state.updateInfo?.download_url || state.updateInfo?.release_url;
+      if (url) openExternalUrl(url);
+    });
+  }
+  if (els.optExplorerContextMenu) {
+    els.optExplorerContextMenu.addEventListener("change", async () => {
+      try {
+        const res = await API.setExplorerMenu(els.optExplorerContextMenu.checked);
+        els.optExplorerContextMenu.checked = Boolean(res.installed);
+        showToast(res.message || "Đã cập nhật menu chuột phải Explorer.", res.error ? "error" : "success");
+      } catch (err) {
+        showToast(err.message || "Không thể cập nhật menu Explorer.", "error");
+      }
+    });
+  }
+  if (els.optAutoUpdateCheck) {
+    els.optAutoUpdateCheck.addEventListener("change", async () => {
+      try {
+        await API.saveUpdatePrefs(els.optAutoUpdateCheck.checked);
+        showToast(els.optAutoUpdateCheck.checked ? "Đã bật tự kiểm tra cập nhật." : "Đã tắt tự kiểm tra cập nhật.");
+      } catch (err) {
+        showToast(err.message || "Không lưu được tùy chọn cập nhật.", "error");
+      }
+    });
+  }
+  if (els.btnCheckUpdateNow) {
+    els.btnCheckUpdateNow.addEventListener("click", () => checkAppUpdates(true));
+  }
 
   window.addEventListener("pywebviewready", () => {
     syncDesktopModeUI();
@@ -3733,15 +4185,18 @@ function bindEvents() {
       const nextModel = els.optVisionModel.value;
       const nextMax = Number(els.optVisionMaxCandidates.value || 80);
       const nextAuto = els.optAutoVision ? els.optAutoVision.checked : true;
+      const nextSpeed = els.optVisionSpeed ? els.optVisionSpeed.value : (state.vision.status?.speed_profile || "turbo");
       if (
         !state.vision.status ||
         state.vision.status.model !== nextModel ||
+        state.vision.status.speed_profile !== nextSpeed ||
         state.vision.status.max_candidates !== nextMax ||
         Boolean(state.vision.status.auto_vision_on_scan) !== nextAuto
       ) {
         try {
           state.vision.status = await API.saveVisionConfig({
             model: nextModel,
+            speed_profile: nextSpeed,
             max_candidates: nextMax,
             auto_vision_on_scan: nextAuto,
           });
@@ -3990,6 +4445,9 @@ function bindEvents() {
 }
 
 async function init() {
+  window.__lhapOpenExternalFolder = (path) => {
+    if (path && !state.isSorting) loadAndScan(path);
+  };
   applyTheme(localStorage.getItem("lhap_theme") || "light");
   choreographer.setPerfMode(state.proOptions.animMode);
   updateSoundIcon();
@@ -4002,13 +4460,20 @@ async function init() {
     state.desktop.frozen = Boolean(health?.frozen);
   } catch (_) {}
   syncDesktopModeUI();
-  await Promise.all([renderRulesList(), refreshVisionStatus(), refreshLearningMemory()]);
+  await Promise.all([
+    renderRulesList(),
+    refreshVisionStatus(),
+    refreshLearningMemory(),
+    refreshWorkflowProfiles(),
+  ]);
   try {
     const drives = await API.getDrives();
-    await loadAndScan(drives.default_path);
+    await loadAndScan(drives.initial_path || drives.default_path);
   } catch (err) {
     showToast(err.message || "Không thể khởi động ứng dụng.", "error");
   }
+  // Lightweight non-blocking update check (24h cached)
+  checkAppUpdates(false);
 }
 
 init();

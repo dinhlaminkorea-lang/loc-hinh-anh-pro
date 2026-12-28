@@ -137,10 +137,70 @@ const API = {
     return this.request("/api/vision/cache/clear", { method: "POST" });
   },
 
-  visionIndexStream(scanId, force, model, onEvent, limit = null) {
+  estimateVision(scanId, force = false, limit = null, model = null) {
+    return this.request("/api/vision/estimate", {
+      method: "POST",
+      body: JSON.stringify({ scan_id: scanId, force, limit, model: model || null }),
+    });
+  },
+
+  cancelVision(jobId = null) {
+    return this.request("/api/vision/cancel", {
+      method: "POST",
+      body: JSON.stringify({ job_id: jobId || null }),
+    });
+  },
+
+  pinFolder(path) {
+    return this.request("/api/fs/pin", {
+      method: "POST",
+      body: JSON.stringify({ path }),
+    });
+  },
+
+  getProfiles() {
+    return this.request("/api/profiles");
+  },
+
+  saveProfile(payload) {
+    return this.request("/api/profiles", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deleteProfile(profileId) {
+    return this.request(`/api/profiles/${encodeURIComponent(profileId)}`, {
+      method: "DELETE",
+    });
+  },
+
+  checkUpdate(force = false) {
+    return this.request(`/api/update/check?force=${force ? "true" : "false"}`);
+  },
+
+  saveUpdatePrefs(enabled) {
+    return this.request("/api/update/prefs", {
+      method: "POST",
+      body: JSON.stringify({ enabled: Boolean(enabled) }),
+    });
+  },
+
+  getExplorerMenuStatus() {
+    return this.request("/api/desktop/explorer-menu");
+  },
+
+  setExplorerMenu(enabled) {
+    return this.request("/api/desktop/explorer-menu", {
+      method: "POST",
+      body: JSON.stringify({ enabled: Boolean(enabled) }),
+    });
+  },
+
+  visionIndexStream(scanId, force, model, onEvent, limit = null, jobId = null) {
     return this._readNdjson(
       "/api/vision/index/stream",
-      { scan_id: scanId, force, model: model || null, limit },
+      { scan_id: scanId, force, model: model || null, limit, job_id: jobId || null },
       onEvent,
       "Lỗi quét AI nhìn ảnh"
     );

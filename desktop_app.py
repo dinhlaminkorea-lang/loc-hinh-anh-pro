@@ -16,6 +16,7 @@ import json
 import multiprocessing
 import os
 import platform
+import secrets
 import socket
 import subprocess
 import sys
@@ -38,9 +39,56 @@ from backend.app_paths import (
     is_frozen,
 )
 
-APP_VERSION = "4.2.0"
-APP_TITLE = "Lọc Hình Ảnh Pro v4.2"
+APP_VERSION = "4.3.0"
+APP_TITLE = "Lọc Hình Ảnh Pro v4.3"
 MAX_LOG_BYTES = 1_048_576  # 1 MB
+
+
+def _get_instance_file() -> Path:
+    data_dir = get_persistent_data_dir()
+    data_dir.mkdir(parents=True, exist_ok=True)
+    return data_dir / "desktop_instance.json"
+
+
+def _resolve_cli_folder(raw: str) -> str:
+    clean = (raw or "").strip().strip('"')
+    if not clean:
+        return ""
+    try:
+        p = Path(clean).expanduser().resolve()
+        if p.exists() and p.is_file():
+            p = p.parent
+        if p.exists() and p.is_dir():
+            return str(p)
+    except Exception:
+        pass
+    return ""
+
+
+def _try_activate_existing_instance(open_path: str = "") -> bool:
+    inst_file = _get_instance_file()
+    if not inst_file.exists():
+        return False
+    try:
+        info = json.loads(inst_file.read_text(encoding="utf-8"))
+        port = int(info.get("port") or 0)
+        token = str(info.get("token") or "")
+        if not (1 <= port <= 65535) or not token:
+            return False
+        body = json.dumps({"token": token, "open_path": open_path}).encode("utf-8")
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/desktop/activate",
+            data=body,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        opener = _make_direct_opener()
+        with opener.open(req, timeout=1.5) as resp:
+            if resp.status == 200:
+                return True
+    except Exception:
+        return False
+    return False
 
 
 def _get_log_path() -> Path:
@@ -421,7 +469,11 @@ def _run_smoke_test(require_webview: bool, out_path: Optional[str]) -> int:
     return 0 if report["ok"] else 1
 
 
-def _run_desktop_gui() -> int:
+def _run_desktop_gui(initial_path: str = "") -> int:
+    if _try_activate_existing_instance(initial_path):
+        _log(f"Activated existing desktop instance (open_path={initial_path!r}).")
+        return 0
+
     try:
         import webview
     except Exception as exc:
@@ -432,11 +484,22 @@ def _run_desktop_gui() -> int:
         )
         return 1
 
+    import app as app_mod
+
     port = _pick_port()
+    token = secrets.token_hex(16)
+    app_mod.DESKTOP_INSTANCE_TOKEN = token
+    app_mod.INITIAL_OPEN_PATH = initial_path
+    inst_file = _get_instance_file()
+
     server = _EmbeddedServer(port)
     try:
-        _log(f"Starting {APP_TITLE} (frozen={is_frozen()}, port={port})")
+        _log(f"Starting {APP_TITLE} (frozen={is_frozen()}, port={port}, initial_path={initial_path!r})")
         server.start(timeout_s=20.0)
+        try:
+            inst_file.write_text(json.dumps({"port": port, "token": token, "pid": os.getpid()}), encoding="utf-8")
+        except OSError:
+            pass
     except Exception as exc:
         _show_fatal_dialog(
             APP_TITLE,
@@ -462,6 +525,28 @@ def _run_desktop_gui() -> int:
             background_color="#f6f4ef",
         )
         bridge._attach_window(window)
+
+        def _activate_window(open_path: str) -> None:
+            try:
+                if hasattr(window, "restore"):
+                    window.restore()
+                if hasattr(window, "show"):
+                    window.show()
+                if sys.platform == "win32":
+                    try:
+                        hwnd = ctypes.windll.user32.FindWindowW(None, APP_TITLE)
+                        if hwnd:
+                            ctypes.windll.user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+                            ctypes.windll.user32.SetForegroundWindow(hwnd)
+                    except Exception:
+                        pass
+                if open_path and hasattr(window, "evaluate_js"):
+                    js = f"window.__lhapOpenExternalFolder && window.__lhapOpenExternalFolder({json.dumps(open_path)});"
+                    window.evaluate_js(js)
+            except Exception as exc:
+                _log(f"activate_window error: {exc}")
+
+        app_mod.DESKTOP_ACTIVATION_HOOK = _activate_window
 
         start_kwargs: dict[str, Any] = {}
         try:
@@ -498,7 +583,15 @@ def _run_desktop_gui() -> int:
         )
         return 1
     finally:
+        app_mod.DESKTOP_ACTIVATION_HOOK = None
         server.stop()
+        try:
+            if inst_file.exists():
+                cur = json.loads(inst_file.read_text(encoding="utf-8"))
+                if cur.get("token") == token:
+                    inst_file.unlink()
+        except Exception:
+            pass
         _log("Desktop session closed cleanly.")
 
 
@@ -510,6 +603,7 @@ def main() -> int:
     os.environ["LOC_HINH_ANH_DESKTOP"] = "1"
 
     parser = argparse.ArgumentParser(description=APP_TITLE)
+    parser.add_argument("folder", nargs="?", default="", help="Thư mục ảnh/video mở sẵn khi khởi động")
     parser.add_argument("--smoke-test", action="store_true", help="Run headless self-check and exit")
     parser.add_argument(
         "--require-webview",
@@ -521,7 +615,8 @@ def main() -> int:
 
     if args.smoke_test:
         return _run_smoke_test(require_webview=args.require_webview, out_path=args.smoke_test_out)
-    return _run_desktop_gui()
+    initial_path = _resolve_cli_folder(args.folder)
+    return _run_desktop_gui(initial_path=initial_path)
 
 
 if __name__ == "__main__":

@@ -2,14 +2,17 @@
  * Drive & Folder Picker Modal controller for Lọc Hình Ảnh Pro.
  */
 class FolderPicker {
-  constructor({ onSelectFolder, onResetDemo, onToast, onPickNative = null }) {
+  constructor({ onSelectFolder, onResetDemo, onToast, onPickNative = null, onTogglePin = null }) {
     this.onSelectFolder = onSelectFolder;
     this.onResetDemo = onResetDemo;
     this.onToast = onToast;
     this.onPickNative = onPickNative;
+    this.onTogglePin = onTogglePin;
 
     this.modal = document.getElementById("folder-modal");
     this.drivesList = document.getElementById("drives-list");
+    this.recentSection = document.getElementById("recent-folders-section");
+    this.recentList = document.getElementById("recent-folders-list");
     this.pathForm = document.getElementById("picker-path-form");
     this.pathInput = document.getElementById("picker-path-input");
     this.btnUp = document.getElementById("btn-picker-up");
@@ -23,6 +26,8 @@ class FolderPicker {
     this.currentPath = "";
     this.parentPath = null;
     this.drives = [];
+    this.recentFolders = [];
+    this.pinnedFolders = [];
 
     this._bindEvents();
   }
@@ -71,6 +76,9 @@ class FolderPicker {
     try {
       const data = await API.getDrives();
       this.drives = data.drives || [];
+      this.recentFolders = data.recent_folders || [];
+      this.pinnedFolders = data.pinned_folders || [];
+      this._renderRecentAndPinned(initialPath || data.default_path);
       this._renderDrives(initialPath || data.default_path);
       await this.browse(initialPath || data.default_path);
     } catch (err) {
@@ -80,6 +88,52 @@ class FolderPicker {
 
   close() {
     this.modal.hidden = true;
+  }
+
+  _renderRecentAndPinned(activePath) {
+    if (!this.recentSection || !this.recentList) return;
+    const merged = [];
+    const seen = new Set();
+    for (const item of [...this.pinnedFolders, ...this.recentFolders]) {
+      if (!item?.path || seen.has(item.path)) continue;
+      seen.add(item.path);
+      merged.push(item);
+    }
+    this.recentSection.hidden = merged.length === 0;
+    this.recentList.innerHTML = "";
+    for (const entry of merged) {
+      const row = document.createElement("div");
+      row.className = "recent-folder-row";
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `drive-item-btn recent-item-btn${entry.path === activePath ? " active" : ""}`;
+      btn.title = entry.path;
+      btn.innerHTML = `<span class="recent-item-name">${escapeHtml(entry.name || entry.path)}</span>`;
+      btn.addEventListener("click", () => this.browse(entry.path));
+
+      const pinBtn = document.createElement("button");
+      pinBtn.type = "button";
+      pinBtn.className = `recent-pin-btn${entry.pinned ? " pinned" : ""}`;
+      pinBtn.title = entry.pinned ? "Bỏ ghim thư mục này" : "Ghim thư mục yêu thích";
+      pinBtn.setAttribute("aria-label", pinBtn.title);
+      pinBtn.textContent = entry.pinned ? "★" : "☆";
+      pinBtn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        if (typeof this.onTogglePin === "function") {
+          const res = await this.onTogglePin(entry.path);
+          if (res && Array.isArray(res.pinned_folders)) {
+            this.pinnedFolders = res.pinned_folders;
+            const pinnedSet = new Set(this.pinnedFolders.map((p) => p.path));
+            this.recentFolders = this.recentFolders.map((r) => ({ ...r, pinned: pinnedSet.has(r.path) }));
+            this._renderRecentAndPinned(this.currentPath || activePath);
+          }
+        }
+      });
+
+      row.appendChild(btn);
+      row.appendChild(pinBtn);
+      this.recentList.appendChild(row);
+    }
   }
 
   _renderDrives(activePath) {

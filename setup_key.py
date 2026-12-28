@@ -53,7 +53,7 @@ def main() -> int:
     args = parser.parse_args()
 
     print("=" * 64)
-    print("  Lọc Hình Ảnh Pro v4.2 — Cài đặt Gemini API Key (AI Lớp 2)")
+    print("  Lọc Hình Ảnh Pro v4.3 — Cài đặt Gemini API Key (AI Lớp 2)")
     print("=" * 64)
     st = get_vision_status()
     print(f"Đường dẫn lưu vĩnh viễn: {VISION_CONFIG_FILE}")

@@ -1,8 +1,9 @@
-"""FastAPI server and desktop launcher for Lọc Hình Ảnh Pro v4.2."""
+"""FastAPI server and desktop launcher for Lọc Hình Ảnh Pro v4.3."""
 
 from __future__ import annotations
 
 import argparse
+import hmac
 import os
 import platform
 import string
@@ -11,7 +12,7 @@ import threading
 import webbrowser
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
@@ -19,6 +20,18 @@ from fastapi.staticfiles import StaticFiles
 
 from backend.ai_classifier import build_audit_report, build_suggestion_plan
 from backend.app_paths import configure_utf8_stdio, get_frontend_dir, is_frozen
+from backend.desktop_prefs import (
+    check_github_update,
+    delete_custom_profile,
+    get_explorer_context_menu_status,
+    get_recent_and_pinned_folders,
+    list_workflow_profiles,
+    record_recent_folder,
+    save_custom_profile,
+    set_explorer_context_menu,
+    set_update_check_enabled,
+    toggle_pin_folder,
+)
 from backend.dup_cleaner import (
     build_duplicate_groups_payload,
     cleanup_duplicates,
@@ -37,25 +50,34 @@ from backend.models import (
     AuditRequest,
     CachePruneRequest,
     CreateRuleRequest,
+    DesktopActivateRequest,
     DuplicateCleanupRequest,
     EmptyTrashRequest,
+    ExplorerMenuToggleRequest,
     LearnFeedbackRequest,
     NLFilterRequest,
     OrganizeRequest,
+    PinFolderRequest,
     RefileRequest,
     RestoreTrashRequest,
     RevealPathRequest,
     ScanRequest,
     SuggestRequest,
     UndoRequest,
+    UpdatePrefsRequest,
+    VisionCancelRequest,
     VisionChatFilterRequest,
     VisionConfigRequest,
+    VisionEstimateRequest,
     VisionIndexRequest,
+    WorkflowProfileRequest,
 )
 from backend.nl_filter import run_nl_filter
 from backend.vision_ai import (
+    cancel_vision_job,
     check_vision_organize_gate,
     clear_vision_cache_all,
+    estimate_vision_index,
     get_vision_status,
     index_scan_vision_stream,
     run_vision_chat_filter_stream,
@@ -89,6 +111,11 @@ from backend.scanner import (
 BASE_DIR = Path(__file__).resolve().parent
 FRONTEND_DIR = get_frontend_dir()
 
+# Runtime hooks populated by desktop_app.py when running in Single-Instance Desktop mode
+DESKTOP_ACTIVATION_HOOK: Optional[Callable[[str], None]] = None
+DESKTOP_INSTANCE_TOKEN: str = ""
+INITIAL_OPEN_PATH: str = ""
+
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
@@ -96,7 +123,7 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="Lọc Hình Ảnh Pro", version="4.2.0", lifespan=lifespan)
+app = FastAPI(title="Lọc Hình Ảnh Pro", version="4.3.0", lifespan=lifespan)
 
 
 def _count_direct_media(folder: Path) -> int:
@@ -197,7 +224,7 @@ def _discover_drives() -> list[dict]:
 def health() -> dict:
     return {
         "status": "ok",
-        "version": "4.2.0",
+        "version": "4.3.0",
         "app": "Lọc Hình Ảnh Pro",
         "desktop_mode": os.environ.get("LOC_HINH_ANH_DESKTOP") == "1",
         "frozen": is_frozen(),
@@ -209,9 +236,23 @@ def health() -> dict:
 
 @app.get("/api/fs/drives")
 def fs_drives() -> dict:
+    global INITIAL_OPEN_PATH
     ensure_demo_media(force_reset=False)
+    recent_folders, pinned_folders = get_recent_and_pinned_folders()
+    init_path = ""
+    if INITIAL_OPEN_PATH:
+        try:
+            cand = Path(INITIAL_OPEN_PATH).expanduser().resolve()
+            if cand.exists() and cand.is_dir() and is_safe_workspace_path(cand):
+                init_path = str(cand)
+        except Exception:
+            pass
+        INITIAL_OPEN_PATH = ""
     return {
         "drives": _discover_drives(),
+        "recent_folders": recent_folders,
+        "pinned_folders": pinned_folders,
+        "initial_path": init_path,
         "default_path": str(DEMO_MEDIA_DIR.resolve()),
     }
 
@@ -296,6 +337,7 @@ def reset_demo() -> dict:
 def api_scan(req: ScanRequest) -> dict:
     try:
         result = scan_directory(req.path, recursive=req.recursive, dup_sensitivity=req.dup_sensitivity)
+        record_recent_folder(result.root_path, demo_dir=DEMO_MEDIA_DIR)
         return result.model_dump(mode="json")
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -305,8 +347,14 @@ def api_scan(req: ScanRequest) -> dict:
 
 @app.post("/api/scan/stream")
 def api_scan_stream(req: ScanRequest) -> StreamingResponse:
+    def _gen():
+        for chunk in scan_directory_stream(req.path, recursive=req.recursive, dup_sensitivity=req.dup_sensitivity):
+            if '"type": "result"' in chunk:
+                record_recent_folder(req.path, demo_dir=DEMO_MEDIA_DIR)
+            yield chunk
+
     return StreamingResponse(
-        scan_directory_stream(req.path, recursive=req.recursive, dup_sensitivity=req.dup_sensitivity),
+        _gen(),
         media_type="application/x-ndjson",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
@@ -398,7 +446,9 @@ def api_vision_config(req: VisionConfigRequest) -> dict:
         return save_vision_config(
             api_key=req.api_key,
             model=req.model,
+            speed_profile=req.speed_profile,
             batch_size=req.batch_size,
+            concurrency=req.concurrency,
             max_candidates=req.max_candidates,
             auto_vision_on_scan=req.auto_vision_on_scan,
             auto_vision_limit=req.auto_vision_limit,
@@ -418,16 +468,105 @@ def api_vision_cache_clear() -> dict:
     return clear_vision_cache_all()
 
 
+@app.post("/api/vision/estimate")
+def api_vision_estimate(req: VisionEstimateRequest) -> dict:
+    scan_result = SCANS.get(req.scan_id)
+    if not scan_result:
+        raise HTTPException(status_code=404, detail="Phiên quét không tồn tại hoặc đã hết hạn.")
+    return estimate_vision_index(scan_result, force=req.force, limit=req.limit, model_override=req.model)
+
+
+@app.post("/api/vision/cancel")
+def api_vision_cancel(req: VisionCancelRequest) -> dict:
+    return cancel_vision_job(req.job_id)
+
+
 @app.post("/api/vision/index/stream")
 def api_vision_index_stream(req: VisionIndexRequest) -> StreamingResponse:
     scan_result = SCANS.get(req.scan_id)
     if not scan_result:
         raise HTTPException(status_code=404, detail="Phiên quét không tồn tại hoặc đã hết hạn.")
     return StreamingResponse(
-        index_scan_vision_stream(scan_result, force=req.force, model_override=req.model, limit=req.limit),
+        index_scan_vision_stream(
+            scan_result,
+            force=req.force,
+            model_override=req.model,
+            limit=req.limit,
+            job_id=req.job_id,
+        ),
         media_type="application/x-ndjson",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+@app.post("/api/fs/pin")
+def api_fs_pin(req: PinFolderRequest) -> dict:
+    target = Path((req.path or "").strip()).expanduser().resolve()
+    if not is_safe_workspace_path(target):
+        raise HTTPException(status_code=403, detail="Thư mục hệ thống được bảo vệ.")
+    try:
+        return toggle_pin_folder(str(target))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/profiles")
+def api_profiles_list() -> dict:
+    return {"profiles": list_workflow_profiles()}
+
+
+@app.post("/api/profiles")
+def api_profiles_create(req: WorkflowProfileRequest) -> dict:
+    try:
+        profile = save_custom_profile(req.name, req.model_dump())
+        return {"profile": profile, "profiles": list_workflow_profiles()}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.delete("/api/profiles/{profile_id}")
+def api_profiles_delete(profile_id: str) -> dict:
+    ok = delete_custom_profile(profile_id)
+    return {"deleted": ok, "profiles": list_workflow_profiles()}
+
+
+@app.get("/api/update/check")
+def api_update_check(force: bool = Query(default=False)) -> dict:
+    return check_github_update(force=force)
+
+
+@app.post("/api/update/prefs")
+def api_update_prefs(req: UpdatePrefsRequest) -> dict:
+    return set_update_check_enabled(req.enabled)
+
+
+@app.get("/api/desktop/explorer-menu")
+def api_explorer_menu_status() -> dict:
+    return get_explorer_context_menu_status()
+
+
+@app.post("/api/desktop/explorer-menu")
+def api_explorer_menu_toggle(req: ExplorerMenuToggleRequest, request: Request) -> dict:
+    client_host = request.client.host if request.client else None
+    if client_host not in (None, "127.0.0.1", "::1", "localhost", "testclient"):
+        raise HTTPException(status_code=403, detail="Chỉ hỗ trợ trên máy cục bộ.")
+    return set_explorer_context_menu(req.enabled)
+
+
+@app.post("/api/desktop/activate")
+def api_desktop_activate(req: DesktopActivateRequest, request: Request) -> dict:
+    client_host = request.client.host if request.client else None
+    if client_host not in (None, "127.0.0.1", "::1", "localhost", "testclient"):
+        raise HTTPException(status_code=403, detail="Chỉ nhận yêu cầu từ máy cục bộ.")
+    if not DESKTOP_INSTANCE_TOKEN or not hmac.compare_digest(req.token or "", DESKTOP_INSTANCE_TOKEN):
+        raise HTTPException(status_code=403, detail="Token phiên Desktop không hợp lệ.")
+    open_path = (req.open_path or "").strip()
+    if DESKTOP_ACTIVATION_HOOK is not None:
+        try:
+            DESKTOP_ACTIVATION_HOOK(open_path)
+        except Exception:
+            pass
+    return {"ok": True, "open_path": open_path}
 
 
 @app.get("/api/learning/memory")

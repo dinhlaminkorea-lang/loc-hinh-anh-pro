@@ -980,7 +980,7 @@ class TestLocHinhAnhProV30(unittest.TestCase):
                 fewshot = learning_memory.build_few_shot_memory_prompt()
                 self.assertIn("Giấy tờ lương", fewshot)
                 blocks = vision_ai._build_index_input([(twin_dhash, "ZmFrZQ==")])
-                self.assertIn("Sổ tay gu phân loại", blocks[0]["text"])
+                self.assertIn("Gu đã học", blocks[0]["text"])
                 self.assertIn("Giấy tờ lương", blocks[0]["text"])
 
                 # 6. 3-frame video storyboard generation on real demo MP4
@@ -1236,7 +1236,7 @@ class TestLocHinhAnhProV30(unittest.TestCase):
         from backend.models import RevealPathRequest
 
         health = main_app.health()
-        self.assertEqual(health["version"], "4.2.0")
+        self.assertEqual(health["version"], "4.3.0")
         self.assertIn("desktop_mode", health)
         self.assertIn("frozen", health)
         self.assertIn("platform", health)
@@ -1304,13 +1304,279 @@ class TestLocHinhAnhProV30(unittest.TestCase):
             self.assertTrue(out_json.is_file())
             report = json.loads(out_json.read_text(encoding="utf-8"))
             self.assertTrue(report["ok"], msg=f"Smoke report errors: {report.get('errors')}")
-            self.assertEqual(report["version"], "4.2.0")
+            self.assertEqual(report["version"], "4.3.0")
             self.assertTrue(report["checks"]["api_health"])
             self.assertTrue(report["checks"]["index_html_served"])
             self.assertTrue(report["checks"]["frontend_index_exists"])
             self.assertTrue(report["checks"]["app_icon_exists"])
 
+    def test_v43_vision_turbo_speedup_dedupe_and_cancel_resume(self) -> None:
+        import base64
+        import types
+        from backend import vision_ai
+        from backend.models import MediaItem, ScanResult, ScanSummary
+        from backend.scanner import CACHE_KEY_INDEX, THUMB_INDEX
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tp = Path(tmp)
+            orig_cache_db = cache_db.CACHE_DB_PATH
+            orig_cfg = vision_ai.VISION_CONFIG_FILE
+            orig_dir = vision_ai.APP_DATA_DIR
+            cache_db.CACHE_DB_PATH = tp / "v43_vision.sqlite"
+            vision_ai.APP_DATA_DIR = tp
+            vision_ai.VISION_CONFIG_FILE = tp / "vision_config.json"
+            added_ids: list[str] = []
+            try:
+                vision_ai.save_vision_config(speed_profile="turbo", batch_size=2, concurrency=4)
+
+                # Create 8 synthetic MediaItems: 1 RAW+JPG pair + 1 dup cluster + 4 unique = 6 unique reps?
+                # Better: 4 batches x 2 reps = 8 unique items (plus 2 extra companions for pair + dup = 10 total items)
+                thumbs: list[Path] = []
+                for i in range(10):
+                    im_path = tp / f"thumb_{i}.jpg"
+                    Image.new("RGB", (120, 90), (40 + i * 15, 100, 140)).save(im_path, format="JPEG", quality=80)
+                    thumbs.append(im_path)
+
+                def _mk_item(idx: int, name: str, ext: str = ".jpg", pair_gid=None, dup_gid=None, dup_best=False) -> MediaItem:
+                    fid = f"v43_{idx}"
+                    THUMB_INDEX[fid] = thumbs[idx]
+                    CACHE_KEY_INDEX[fid] = f"v43_key_{idx}"
+                    added_ids.append(fid)
+                    return MediaItem(
+                        id=fid,
+                        filename=name,
+                        path=str(tp / name),
+                        relative_path=name,
+                        media_type="image",
+                        ext=ext,
+                        format_label=ext.lstrip(".").upper(),
+                        size_bytes=2048,
+                        taken_at="2026-12-01T10:00:00+00:00",
+                        thumbnail_url=f"/api/thumbnail/{fid}",
+                        media_url=f"/api/media/{fid}",
+                        pair_group_id=pair_gid,
+                        dup_group_id=dup_gid,
+                        dup_keep_best=dup_best,
+                    )
+
+                items = [
+                    _mk_item(0, "P0.JPG", pair_gid="pairA"),
+                    _mk_item(1, "P0.ARW", ext=".arw", pair_gid="pairA"),
+                    _mk_item(2, "D0_best.jpg", dup_gid="dupA", dup_best=True),
+                    _mk_item(3, "D0_copy.jpg", dup_gid="dupA", dup_best=False),
+                    _mk_item(4, "U1.jpg"),
+                    _mk_item(5, "U2.jpg"),
+                    _mk_item(6, "U3.jpg"),
+                    _mk_item(7, "U4.jpg"),
+                    _mk_item(8, "U5.jpg"),
+                    _mk_item(9, "U6.jpg"),
+                ]
+
+                # 1. Verify raw JPEG thumbnail passthrough matches disk bytes exactly
+                raw_b64 = vision_ai._load_thumbnail_b64(items[0])
+                self.assertIsNotNone(raw_b64)
+                self.assertEqual(base64.b64decode(raw_b64 or ""), thumbs[0].read_bytes())
+
+                # 2. Verify pair + dup visual dedupe (10 items -> 8 unique reps, saving 2 calls)
+                reps, rep_map, saved = vision_ai._dedupe_visual_representatives(items)
+                self.assertEqual(len(reps), 8)
+                self.assertEqual(saved, 2)
+                self.assertEqual(len(rep_map["v43_0"]), 2)
+                self.assertEqual(len(rep_map["v43_2"]), 2)
+
+                # 3. Estimate check
+                scan_est = ScanResult(
+                    scan_id="s_est",
+                    root_path=str(tp),
+                    recursive=False,
+                    scanned_at="2026-12-01T10:00:00+00:00",
+                    items=items,
+                    summary=ScanSummary(total_files=10, image_count=10),
+                )
+                est = vision_ai.estimate_vision_index(scan_est)
+                self.assertEqual(est["unique_reps"], 8)
+                self.assertEqual(est["dedup_saved"], 2)
+                self.assertEqual(est["batches"], 4)
+                self.assertEqual(est["concurrency"], 4)
+
+                # 4. Benchmark 4-worker parallel vs 1-worker sequential (80ms per simulated API call, 4 batches)
+                class _SlowMockInteractions:
+                    def create(self, model, store, input, response_format, generation_config=None):
+                        time.sleep(0.08)
+                        ids = []
+                        for blk in input:
+                            if blk.get("type") == "text" and str(blk.get("text", "")).startswith("ID="):
+                                ids.append(str(blk["text"]).split()[0].replace("ID=", ""))
+                        out_items = [
+                            {
+                                "id": fid,
+                                "category": "Đồ ăn & Ẩm thực",
+                                "confidence": 0.92,
+                                "caption_vi": "Món ăn ngon",
+                                "tags_vi": ["ẩm thực"],
+                                "ocr_text": "",
+                            }
+                            for fid in ids
+                        ]
+                        return types.SimpleNamespace(output_text=json.dumps({"items": out_items}, ensure_ascii=False))
+
+                class _SlowMockClient:
+                    def __init__(self):
+                        self.interactions = _SlowMockInteractions()
+
+                t_seq0 = time.perf_counter()
+                seq_scan = scan_est.model_copy(deep=True)
+                list(vision_ai.index_scan_vision_stream(seq_scan, force=True, client_factory=lambda _k: _SlowMockClient(), concurrency_override=1))
+                seq_ms = (time.perf_counter() - t_seq0) * 1000.0
+
+                t_par0 = time.perf_counter()
+                par_scan = scan_est.model_copy(deep=True)
+                par_events = [json.loads(line) for line in vision_ai.index_scan_vision_stream(par_scan, force=True, client_factory=lambda _k: _SlowMockClient(), concurrency_override=4)]
+                par_ms = (time.perf_counter() - t_par0) * 1000.0
+
+                self.assertEqual(par_events[-1]["type"], "done")
+                self.assertEqual(par_events[-1]["analyzed_count"], 10)
+                self.assertLess(par_ms, seq_ms * 0.55, msg=f"Expected parallel speedup: par={par_ms:.1f}ms vs seq={seq_ms:.1f}ms")
+                print(f"\nTURBO_VISION_BENCH (4 batches x 80ms): seq={seq_ms:.1f}ms -> par4={par_ms:.1f}ms ({seq_ms / max(1.0, par_ms):.2f}x faster!)")
+
+                # 5. Verify cooperative cancel stops mid-run & resume handles remaining items only
+                cancel_scan = scan_est.model_copy(deep=True)
+                seen_events = []
+                job_id = "test_cancel_job"
+                for line in vision_ai.index_scan_vision_stream(
+                    cancel_scan,
+                    force=True,
+                    client_factory=lambda _k: _SlowMockClient(),
+                    job_id=job_id,
+                    concurrency_override=1,
+                ):
+                    evt = json.loads(line)
+                    seen_events.append(evt)
+                    if evt["type"] == "progress":
+                        vision_ai.cancel_vision_job(job_id)
+                self.assertEqual(seen_events[-1]["type"], "cancelled")
+                self.assertGreater(seen_events[-1]["analyzed_count"], 0)
+                self.assertLess(seen_events[-1]["analyzed_count"], 10)
+                rem_before = sum(1 for it in cancel_scan.items if not it.vision_analyzed)
+                self.assertGreater(rem_before, 0)
+
+                resume_events = [
+                    json.loads(line)
+                    for line in vision_ai.index_scan_vision_stream(
+                        cancel_scan,
+                        force=False,
+                        client_factory=lambda _k: _SlowMockClient(),
+                        concurrency_override=4,
+                    )
+                ]
+                self.assertEqual(resume_events[-1]["type"], "done")
+                self.assertEqual(sum(1 for it in cancel_scan.items if not it.vision_analyzed), 0)
+            finally:
+                for fid in added_ids:
+                    THUMB_INDEX.pop(fid, None)
+                    CACHE_KEY_INDEX.pop(fid, None)
+                cache_db.CACHE_DB_PATH = orig_cache_db
+                vision_ai.VISION_CONFIG_FILE = orig_cfg
+                vision_ai.APP_DATA_DIR = orig_dir
+
+    def test_v43_desktop_prefs_profiles_recent_pins_and_update_check(self) -> None:
+        from backend import desktop_prefs
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tp = Path(tmp)
+            f1 = tp / "Sony_DaLat"
+            f2 = tp / "iPhone_2026"
+            f1.mkdir()
+            f2.mkdir()
+            orig_prefs = desktop_prefs.PREFS_FILE
+            desktop_prefs.PREFS_FILE = tp / "desktop_prefs.json"
+            try:
+                desktop_prefs.record_recent_folder(str(f1), demo_dir=DEMO_MEDIA_DIR)
+                desktop_prefs.record_recent_folder(str(f2), demo_dir=DEMO_MEDIA_DIR)
+                desktop_prefs.record_recent_folder(str(DEMO_MEDIA_DIR), demo_dir=DEMO_MEDIA_DIR)
+                recent, pinned = desktop_prefs.get_recent_and_pinned_folders()
+                self.assertEqual([r["name"] for r in recent], ["iPhone_2026", "Sony_DaLat"])
+                self.assertEqual(pinned, [])
+
+                pin_res = desktop_prefs.toggle_pin_folder(str(f1))
+                self.assertTrue(pin_res["pinned"])
+                self.assertEqual(len(pin_res["pinned_folders"]), 1)
+                unpin_res = desktop_prefs.toggle_pin_folder(str(f1))
+                self.assertFalse(unpin_res["pinned"])
+
+                profiles = desktop_prefs.list_workflow_profiles()
+                self.assertGreaterEqual(len(profiles), 3)
+                created = desktop_prefs.save_custom_profile(
+                    "Chụp cưới RAW",
+                    {"op_mode": "copy", "strategy_mode": "date", "split_raw_jpg": True, "skip_existing": True},
+                )
+                self.assertFalse(created["builtin"])
+                self.assertTrue(any(p["id"] == created["id"] for p in desktop_prefs.list_workflow_profiles()))
+                self.assertTrue(desktop_prefs.delete_custom_profile(created["id"]))
+                self.assertFalse(any(p["id"] == created["id"] for p in desktop_prefs.list_workflow_profiles()))
+
+                self.assertGreater(desktop_prefs.parse_semver("v4.4.0"), desktop_prefs.parse_semver("4.3.0"))
+                self.assertEqual(desktop_prefs.parse_semver("v4.3"), (4, 3, 0))
+
+                calls = {"n": 0}
+
+                def _mock_fetch(_url: str) -> dict:
+                    calls["n"] += 1
+                    return {
+                        "tag_name": "v4.4.0",
+                        "html_url": "https://github.com/dinhlaminkorea-lang/loc-hinh-anh-pro/releases/tag/v4.4.0",
+                        "assets": [{"name": "LocHinhAnhPro-Windows-x64.zip", "browser_download_url": "https://example.com/app.zip"}],
+                    }
+
+                u1 = desktop_prefs.check_github_update(current_version="4.3.0", force=True, fetcher=_mock_fetch)
+                self.assertTrue(u1["update_available"])
+                self.assertEqual(u1["latest_version"], "4.4.0")
+                self.assertEqual(calls["n"], 1)
+
+                # Cached call within 24h should NOT hit network fetcher again
+                u2 = desktop_prefs.check_github_update(current_version="4.3.0", force=False, fetcher=_mock_fetch)
+                self.assertTrue(u2["cached"])
+                self.assertEqual(calls["n"], 1)
+
+                # Already on latest version -> update_available=False
+                u3 = desktop_prefs.check_github_update(current_version="4.4.0", force=False, fetcher=_mock_fetch)
+                self.assertFalse(u3["update_available"])
+            finally:
+                desktop_prefs.PREFS_FILE = orig_prefs
+
+    def test_v43_desktop_single_instance_activation_endpoint(self) -> None:
+        from starlette.requests import Request
+        from fastapi import HTTPException
+        import app as main_app
+        from backend.models import DesktopActivateRequest
+
+        orig_tok = main_app.DESKTOP_INSTANCE_TOKEN
+        orig_hook = main_app.DESKTOP_ACTIVATION_HOOK
+        received: list[str] = []
+        try:
+            main_app.DESKTOP_INSTANCE_TOKEN = "secret-instance-tok"
+            main_app.DESKTOP_ACTIVATION_HOOK = lambda p: received.append(p)
+
+            def _req(host: str) -> Request:
+                return Request({"type": "http", "method": "POST", "path": "/api/desktop/activate", "headers": [], "client": (host, 50001)})
+
+            with self.assertRaises(HTTPException) as ctx_remote:
+                main_app.api_desktop_activate(DesktopActivateRequest(token="secret-instance-tok", open_path="D:\\Photos"), _req("10.0.0.5"))
+            self.assertEqual(ctx_remote.exception.status_code, 403)
+
+            with self.assertRaises(HTTPException) as ctx_bad_tok:
+                main_app.api_desktop_activate(DesktopActivateRequest(token="wrong", open_path="D:\\Photos"), _req("127.0.0.1"))
+            self.assertEqual(ctx_bad_tok.exception.status_code, 403)
+
+            res = main_app.api_desktop_activate(DesktopActivateRequest(token="secret-instance-tok", open_path="D:\\Photos"), _req("127.0.0.1"))
+            self.assertTrue(res["ok"])
+            self.assertEqual(received, ["D:\\Photos"])
+        finally:
+            main_app.DESKTOP_INSTANCE_TOKEN = orig_tok
+            main_app.DESKTOP_ACTIVATION_HOOK = orig_hook
+
 
 if __name__ == "__main__":
     unittest.main()
+
 

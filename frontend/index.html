@@ -3,10 +3,10 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Lọc Hình Ảnh Pro v4.2 — AI Lớp 2 Vision Studio</title>
+  <title>Lọc Hình Ảnh Pro v4.3 — Turbo AI Vision Studio</title>
   <meta
     name="description"
-    content="Phần mềm phân loại hình ảnh và video tốc độ cao, tối ưu cho Sony Alpha (ARW/XAVC XML) và iPhone (HEIC/Live Photo), bắt buộc AI Lớp 2 (Gemini Vision) nhìn nội dung ảnh thật trước khi phân loại."
+    content="Phần mềm phân loại hình ảnh và video tốc độ cao, tối ưu cho Sony Alpha (ARW/XAVC XML) và iPhone (HEIC/Live Photo), AI Lớp 2 (Gemini Vision) tăng tốc song song kèm phím tắt kiểu Lightroom."
   />
   <link
     rel="icon"
@@ -43,7 +43,7 @@
         </div>
         <div class="brand-copy">
           <h1>Lọc Hình Ảnh Pro</h1>
-          <p class="brand-subtitle">Sony · iPhone · v4.2 AI Lớp 2</p>
+          <p class="brand-subtitle">Sony · iPhone · v4.3 Turbo AI</p>
         </div>
       </div>
 
@@ -193,6 +193,10 @@
             <button class="gran-btn" type="button" data-gran="year">Năm</button>
             <button class="gran-btn" type="button" data-gran="event">Sự kiện</button>
           </div>
+          <select id="workflow-preset-select" class="compact-preset-select" title="Chọn nhanh kịch bản làm việc 1-click" aria-label="Kịch bản làm việc 1-click">
+            <option value="">Kịch bản...</option>
+          </select>
+          <button id="btn-update-pill" class="update-pill-btn" type="button" hidden title="Có phiên bản mới trên GitHub Releases">Có bản mới</button>
           <span id="pro-status-chip" class="pro-status-chip" hidden></span>
         </div>
       </div>
@@ -236,6 +240,7 @@
           <button id="btn-ai-chat-clear" class="ai-clear-btn" type="button">Thoát lọc AI</button>
         </div>
         <button id="learning-status-pill" class="learning-status-pill" type="button" hidden title="Xem &amp; quản lý các gu sắp xếp AI đã học từ bạn">Đã học 0 gu</button>
+        <button id="btn-vision-stop" class="vision-stop-btn" type="button" hidden title="Dừng quét AI Lớp 2 (ảnh đã đọc xong vẫn được lưu cache)">Dừng</button>
         <button id="btn-vision-index" class="vision-index-btn" type="button" title="Chạy Lớp 2 AI Vision (Gemini) đọc nội dung thật cả thư mục &amp; lưu cache">
           <span>Nhìn ảnh AI</span>
           <span id="vision-index-meta" class="vision-index-meta" hidden></span>
@@ -537,6 +542,10 @@
             </svg>
             <span>Chọn từ Windows Explorer...</span>
           </button>
+          <div id="recent-folders-section" class="recent-folders-section" hidden>
+            <div class="picker-side-title">Ghim &amp; Gần đây</div>
+            <div id="recent-folders-list" class="drives-list"></div>
+          </div>
           <div class="picker-side-title">Truy cập nhanh &amp; Ổ đĩa</div>
           <div id="drives-list" class="drives-list"></div>
           <button id="btn-reset-demo-modal" class="reset-demo-btn" type="button">
@@ -586,7 +595,17 @@
       </div>
 
       <div class="inspector-body">
-        <div class="inspector-preview-wrap" id="inspector-preview-wrap"></div>
+        <div class="inspector-preview-shell">
+          <button id="btn-inspector-prev" class="inspector-nav-btn prev" type="button" title="Tệp trước (←)" aria-label="Tệp trước">‹</button>
+          <div class="inspector-preview-wrap" id="inspector-preview-wrap"></div>
+          <button id="btn-inspector-next" class="inspector-nav-btn next" type="button" title="Tệp tiếp theo (→)" aria-label="Tệp tiếp theo">›</button>
+          <div class="inspector-shortcut-bar" aria-hidden="true">
+            <span><kbd>←</kbd>/<kbd>→</kbd> Lướt</span>
+            <span><kbd>1</kbd>–<kbd>9</kbd> Chuyển thư mục</span>
+            <span><kbd>L</kbd> Nhớ gu</span>
+            <span><kbd>Space</kbd> Đóng</span>
+          </div>
+        </div>
 
         <div class="inspector-meta-pane compact-meta">
           <div class="inspector-section">
@@ -682,6 +701,16 @@
       </div>
 
       <div class="pro-modal-body">
+        <div id="pro-presets-card" class="pro-card">
+          <h4>0. Kịch bản làm việc 1-click (Workflow Presets)</h4>
+          <p class="vision-privacy-note">Chuyển nhanh toàn bộ công tắc cho thẻ nhớ Sony, kho iPhone hoặc hóa đơn chỉ với 1 lần bấm.</p>
+          <div id="workflow-presets-grid" class="workflow-preset-grid"></div>
+          <div class="save-profile-row">
+            <input id="new-profile-name" class="picker-path-input" type="text" placeholder="Đặt tên kịch bản từ cấu hình hiện tại..." maxlength="60" />
+            <button id="btn-save-profile" class="subtle-action-btn" type="button">Lưu kịch bản</button>
+          </div>
+        </div>
+
         <div class="pro-card">
           <h4>1. Cấu trúc thư mục &amp; Chống trùng lặp</h4>
           <label class="pro-check-row">
@@ -815,6 +844,14 @@
               </select>
             </div>
           </div>
+          <div class="pro-field-row" style="margin-top:8px">
+            <label for="opt-vision-speed">Tốc độ đọc AI Lớp 2 (song song &amp; gộp lô thông minh):</label>
+            <select id="opt-vision-speed" class="folder-reassign-select">
+              <option value="turbo">Siêu nhanh — 4 luồng × 12 ảnh (Khuyên dùng)</option>
+              <option value="balanced">Cân bằng — 3 luồng × 10 ảnh</option>
+              <option value="free_tier">Tiết kiệm Free Tier — 1 luồng × 8 ảnh (tránh giới hạn 429)</option>
+            </select>
+          </div>
           <div class="vision-actions-row">
             <span id="vision-cache-text" class="vision-cache-text mono">Cache AI: 0 ảnh</span>
             <div class="vision-actions-btns">
@@ -840,6 +877,28 @@
           <div class="vision-actions-row">
             <span class="vision-cache-text">Ưu tiên áp dụng trước phân loại thường &amp; nhúng vào lệnh Gemini Vision</span>
             <button id="btn-learning-clear" class="subtle-action-btn" type="button">Đặt lại trí nhớ AI</button>
+          </div>
+        </div>
+
+        <div id="pro-desktop-card" class="pro-card">
+          <h4>7. Ứng dụng Desktop &amp; Cập nhật (v4.3)</h4>
+          <label class="pro-check-row" id="row-explorer-menu">
+            <input id="opt-explorer-context-menu" type="checkbox" />
+            <span>
+              <strong>Thêm vào menu chuột phải Windows Explorer</strong>
+              <small id="explorer-menu-note">Nhấp chuột phải bất kỳ thư mục ảnh nào → &ldquo;Phân loại bằng Lọc Hình Ảnh Pro&rdquo; (không cần quyền Admin).</small>
+            </span>
+          </label>
+          <label class="pro-check-row">
+            <input id="opt-auto-update-check" type="checkbox" checked />
+            <span>
+              <strong>Tự động kiểm tra bản cập nhật mới từ GitHub Releases</strong>
+              <small>Gửi 1 yêu cầu nhẹ tối đa 1 lần / 24 giờ, không chạy ngầm tốn tài nguyên.</small>
+            </span>
+          </label>
+          <div class="vision-actions-row" style="margin-top:8px">
+            <span id="update-status-text" class="vision-cache-text mono">Phiên bản hiện tại: v4.3.0</span>
+            <button id="btn-check-update-now" class="subtle-action-btn" type="button">Kiểm tra cập nhật ngay</button>
           </div>
         </div>
       </div>
@@ -896,6 +955,47 @@
           <button class="subtle-action-btn" type="button" data-close-modal="dedup-modal">Đóng</button>
           <button id="btn-dedup-perm" class="dedup-perm-btn" type="button" disabled>Xóa vĩnh viễn...</button>
           <button id="btn-dedup-quarantine" class="primary-solid-btn" type="button" disabled>Chuyển vào _Trash_TrungLap (An toàn)</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 7: Pre-Scan Estimate for large AI Vision batches (>40 unique reps) -->
+  <div id="vision-estimate-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="estimate-modal-title" hidden>
+    <div class="modal-dialog" style="max-width:520px">
+      <div class="modal-header compact-modal-header">
+        <div>
+          <h3 id="estimate-modal-title">Dự toán quét AI Lớp 2</h3>
+          <p class="modal-subtitle">Đã tự trừ ảnh trùng, cặp RAW+JPG / Live Photo và bộ nhớ cache SQLite</p>
+        </div>
+        <button class="modal-close-btn" type="button" data-close-modal="vision-estimate-modal" aria-label="Đóng">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" /></svg>
+        </button>
+      </div>
+      <div class="vision-estimate-grid">
+        <div class="estimate-stat">
+          <span>Ảnh/video đại diện cần đọc</span>
+          <strong id="est-unique-reps" class="mono">0</strong>
+        </div>
+        <div class="estimate-stat">
+          <span>Tiết kiệm nhờ gộp cặp &amp; trùng</span>
+          <strong id="est-dedup-saved" class="mono">0</strong>
+        </div>
+        <div class="estimate-stat">
+          <span>Số lô &amp; Chế độ tốc độ</span>
+          <strong id="est-batches" class="mono">0</strong>
+        </div>
+        <div class="estimate-stat">
+          <span>Thời gian dự kiến</span>
+          <strong id="est-eta" class="mono">~0s</strong>
+        </div>
+      </div>
+      <p id="est-cost-note" class="estimate-note">Bạn có thể bấm nút <strong>Dừng</strong> bất kỳ lúc nào — các ảnh đã đọc xong đều được lưu vĩnh viễn vào cache SQLite để chạy nối tiếp sau.</p>
+      <div class="modal-footer">
+        <span id="est-model-label" class="picker-selected-preview mono"></span>
+        <div class="modal-footer-btns">
+          <button class="subtle-action-btn" type="button" data-close-modal="vision-estimate-modal">Hủy</button>
+          <button id="btn-estimate-confirm" class="primary-solid-btn" type="button">Bắt đầu nhìn ngay</button>
         </div>
       </div>
     </div>
