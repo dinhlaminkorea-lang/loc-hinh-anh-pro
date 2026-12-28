@@ -406,4 +406,5 @@ class LearnFeedbackRequest(BaseModel):
     target_category: str = ""
 
 
-
+class RevealPathRequest(BaseModel):
+    path: str

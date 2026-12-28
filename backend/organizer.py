@@ -42,6 +42,16 @@ def _ensure_app_data() -> None:
     HISTORY_FILE.parent.mkdir(parents=True, exist_ok=True)
 
 
+WINDOWS_RESERVED_NAMES = {
+    "CON",
+    "PRN",
+    "AUX",
+    "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+}
+
+
 def sanitize_folder_name(raw_name: str) -> str:
     """Clean user-editable folder name so it is safe on Windows, macOS, and Linux."""
     name = INVALID_FOLDER_CHARS.sub(" ", raw_name or "")
@@ -49,7 +59,12 @@ def sanitize_folder_name(raw_name: str) -> str:
     name = re.sub(r"\s+", " ", name)
     if not name:
         return "Thư mục mới"
-    return name[:120]
+    name = name[:120].strip(" .")
+    if not name:
+        return "Thư mục mới"
+    if name.upper() in WINDOWS_RESERVED_NAMES:
+        name = f"{name}_folder"
+    return name
 
 
 def _slug_token(text: str) -> str:

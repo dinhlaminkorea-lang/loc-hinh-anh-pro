@@ -20,6 +20,13 @@ venv/
 env/
 .pytest_cache/
 
+# Packaging & build outputs
+build/
+dist/
+*.egg-info/
+smoke_result.json
+*.zip
+
 # OS & editor files
 .DS_Store
 Thumbs.db

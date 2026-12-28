@@ -157,6 +157,13 @@ const state = {
     items: [],
   },
   lastMovedFolderByFile: {},
+  peekCurrentPath: "",
+  desktop: {
+    active: false,
+    platform: "",
+    frozen: false,
+    bridgeReady: false,
+  },
   proOptions: {
     isolateDuplicates: localStorage.getItem("lhap_isolate_dup") !== "0",
     splitRawJpg: localStorage.getItem("lhap_split_raw") === "1",
@@ -340,6 +347,10 @@ const els = {
   learningCountBadge: document.getElementById("learning-count-badge"),
   learningList: document.getElementById("learning-list"),
   btnLearningClear: document.getElementById("btn-learning-clear"),
+  btnPickTargetRoot: document.getElementById("btn-pick-target-root"),
+  btnVisionGetKey: document.getElementById("btn-vision-get-key"),
+  btnPeekOpenExplorer: document.getElementById("btn-peek-open-explorer"),
+  btnOpenRootExplorer: document.getElementById("btn-open-root-explorer"),
 };
 
 const choreographer = new FlightChoreographer(
@@ -396,10 +407,104 @@ function showToast(message, variant = "default", action = null) {
   window.setTimeout(removeToast, action ? 6500 : 3800);
 }
 
+function getDesktopBridge() {
+  return window.pywebview && window.pywebview.api ? window.pywebview.api : null;
+}
+
+function getExplorerPickerLabel() {
+  const plat = String(state.desktop.platform || "").toLowerCase();
+  if (plat.includes("win")) return "Chọn từ Windows Explorer...";
+  if (plat.includes("darwin") || plat.includes("mac")) return "Chọn từ Finder...";
+  return "Chọn thư mục trên máy...";
+}
+
+function getExplorerOpenLabel() {
+  const plat = String(state.desktop.platform || "").toLowerCase();
+  if (plat.includes("win")) return "Mở trong Explorer";
+  if (plat.includes("darwin") || plat.includes("mac")) return "Mở trong Finder";
+  return "Mở thư mục";
+}
+
+async function pickNativeFolder(initialPath = "") {
+  const bridge = getDesktopBridge();
+  if (!bridge || typeof bridge.pick_folder !== "function") return "";
+  try {
+    const res = await bridge.pick_folder(initialPath || "");
+    if (res && !res.cancelled && res.path) {
+      return res.path;
+    }
+    if (res && res.error) {
+      showToast(res.error, "error");
+    }
+    return "";
+  } catch (err) {
+    showToast(err.message || "Không thể mở hộp thoại chọn thư mục.", "error");
+    return "";
+  }
+}
+
+async function openPathInExplorer(path) {
+  if (!path) return;
+  const bridge = getDesktopBridge();
+  try {
+    if (bridge && typeof bridge.open_in_explorer === "function") {
+      const res = await bridge.open_in_explorer(path);
+      if (!res?.ok) {
+        showToast(res?.error || "Không thể mở thư mục.", "error");
+      }
+      return;
+    }
+    await API.revealInExplorer(path);
+  } catch (err) {
+    showToast(err.message || "Không thể mở trình quản lý tệp.", "error");
+  }
+}
+
+async function openExternalUrl(url) {
+  const bridge = getDesktopBridge();
+  try {
+    if (bridge && typeof bridge.open_external_url === "function") {
+      const res = await bridge.open_external_url(url);
+      if (res?.ok) return;
+    }
+  } catch (_) {}
+  window.open(url, "_blank", "noopener,noreferrer");
+}
+
+function syncDesktopModeUI() {
+  const bridge = getDesktopBridge();
+  state.desktop.bridgeReady = Boolean(bridge);
+  if (bridge) state.desktop.active = true;
+
+  const canPickNative = Boolean(bridge && typeof bridge.pick_folder === "function");
+  folderPicker.setNativePickerEnabled(canPickNative, getExplorerPickerLabel());
+  if (els.btnPickTargetRoot) {
+    els.btnPickTargetRoot.hidden = !canPickNative;
+  }
+  const openLbl = getExplorerOpenLabel();
+  if (els.btnPeekOpenExplorer) {
+    els.btnPeekOpenExplorer.textContent = openLbl;
+  }
+  if (els.btnOpenRootExplorer) {
+    els.btnOpenRootExplorer.textContent = openLbl;
+    els.btnOpenRootExplorer.hidden = !state.isSortedDone;
+  }
+  if (state.scan && !state.isSorting) {
+    renderFoldersList();
+  }
+}
+
 const folderPicker = new FolderPicker({
   onSelectFolder: (path) => loadAndScan(path),
   onResetDemo: () => handleResetDemo(),
   onToast: showToast,
+  onPickNative: async () => {
+    const chosen = await pickNativeFolder(state.currentPath);
+    if (chosen) {
+      folderPicker.close();
+      await loadAndScan(chosen);
+    }
+  },
 });
 
 function applyTheme(theme) {
@@ -534,6 +639,7 @@ async function loadAndScan(path) {
   state.receivedByFolder = {};
   state.createdFolderPaths = {};
   state.latestVerification = null;
+  if (els.btnOpenRootExplorer) els.btnOpenRootExplorer.hidden = true;
   resetAiChatState(false);
   setProgressRing(0);
 
@@ -989,9 +1095,10 @@ function syncVisionModeUI() {
   }
   if (els.visionStorageNote) {
     const cfgPath = status?.config_path || "";
+    const krSuffix = status?.keyring_available ? " + OS Keyring / Credential Manager" : "";
     els.visionStorageNote.textContent = cfgPath
-      ? `Lưu vĩnh viễn tại: ${cfgPath} (không mất khi cập nhật hoặc tải lại app)`
-      : "Lưu vĩnh viễn ngoài thư mục app (không mất khi cập nhật hoặc tải lại app).";
+      ? `Lưu vĩnh viễn tại: ${cfgPath}${krSuffix} (không mất khi cập nhật hoặc tải lại app)`
+      : `Lưu vĩnh viễn ngoài thư mục app${krSuffix} (không mất khi cập nhật hoặc tải lại app).`;
     els.visionStorageNote.title = els.visionStorageNote.textContent;
   }
   if (els.visionCacheText) {
@@ -1038,6 +1145,7 @@ async function saveVisionApiKeyFromInput({ runTest = true } = {}) {
     return false;
   }
   if (els.btnVisionSaveKey) els.btnVisionSaveKey.disabled = true;
+  const wasConfigured = Boolean(state.vision.status?.configured);
   try {
     const st = await API.saveVisionConfig({
       api_key: apiKey,
@@ -1075,6 +1183,10 @@ async function saveVisionApiKeyFromInput({ runTest = true } = {}) {
       }
     } else {
       showToast(`Đã lưu vĩnh viễn Gemini API Key (${st.key_masked})!`, "success");
+    }
+
+    if (!wasConfigured && pingOk) {
+      closeModal("pro-modal");
     }
 
     if (
@@ -2072,6 +2184,9 @@ function renderFoldersList() {
 
     const card = document.createElement("div");
     card.className = "vision-gate-card";
+    const tipHtml = state.desktop.active
+      ? `Trong bản Desktop, key được lưu vĩnh viễn vào <strong>Windows Credential Manager + %APPDATA%\\LocHinhAnhPro</strong> (không cần chạy <code>setup_key.bat</code>).`
+      : `Khuyên dùng: chạy <strong>setup_key.bat</strong> (Windows) hoặc <strong>./setup_key.sh</strong> (macOS/Linux) để lưu key vĩnh viễn ngoài trình duyệt.`;
     card.innerHTML = `
       <div class="vision-gate-icon" aria-hidden="true">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
@@ -2081,12 +2196,14 @@ function renderFoldersList() {
       </div>
       <h3>Đã tắt phân loại Lớp 1</h3>
       <p>Để tránh xếp nhầm ảnh, ứng dụng <strong>chỉ cho phép phân loại</strong> khi đã bật <strong>AI Lớp 2 (Gemini Vision)</strong> nhìn nội dung ảnh thật.</p>
-      <button type="button" class="primary-solid-btn" id="btn-gate-open-key">Gắn Gemini API Key ngay</button>
-      <div class="vision-gate-tip">
-        Khuyên dùng: chạy <strong>setup_key.bat</strong> (Windows) hoặc <strong>./setup_key.sh</strong> (macOS/Linux) để lưu key vĩnh viễn ngoài trình duyệt.
+      <div class="vision-gate-actions">
+        <button type="button" class="primary-solid-btn" id="btn-gate-open-key">Gắn Gemini API Key ngay</button>
+        <button type="button" class="subtle-action-btn" id="btn-gate-get-key">Lấy API Key miễn phí</button>
       </div>
+      <div class="vision-gate-tip">${tipHtml}</div>
     `;
     card.querySelector("#btn-gate-open-key")?.addEventListener("click", () => openProModal(true));
+    card.querySelector("#btn-gate-get-key")?.addEventListener("click", () => openExternalUrl("https://aistudio.google.com/apikey"));
     els.foldersList.appendChild(card);
     return;
   }
@@ -2561,6 +2678,10 @@ async function handleStartSort() {
     renderFoldersList();
     updateCenterHub();
     renderVerificationRow(state.latestVerification);
+    if (els.btnOpenRootExplorer) {
+      els.btnOpenRootExplorer.textContent = getExplorerOpenLabel();
+      els.btnOpenRootExplorer.hidden = false;
+    }
 
     if (state.opMode === "move") {
       els.sortedTitle.textContent = "Kho ảnh đã gọn gàng!";
@@ -3020,6 +3141,8 @@ function openPreSortFolderPreview(folder) {
   let totalCount = fileIds.length;
   let offset = 0;
 
+  state.peekCurrentPath = "";
+  if (els.btnPeekOpenExplorer) els.btnPeekOpenExplorer.hidden = true;
   els.peekTitle.textContent = `Xem trước: ${folder.name}`;
   els.peekPath.textContent = "Chưa di chuyển tệp — bạn có thể đổi nhóm ngay trước khi chạy";
   els.peekCountText.textContent = `${totalCount} tệp dự kiến vào thư mục này`;
@@ -3066,6 +3189,11 @@ function openPreSortFolderPreview(folder) {
 }
 
 async function openFolderPeek(folderName, folderPath) {
+  state.peekCurrentPath = folderPath || "";
+  if (els.btnPeekOpenExplorer) {
+    els.btnPeekOpenExplorer.textContent = getExplorerOpenLabel();
+    els.btnPeekOpenExplorer.hidden = !folderPath;
+  }
   els.peekTitle.textContent = folderName;
   els.peekPath.textContent = folderPath;
   els.peekGrid.innerHTML = `<p style="color:var(--ink-muted);padding:12px">Đang tải danh sách tệp...</p>`;
@@ -3409,14 +3537,71 @@ function bindEvents() {
       if (e.target === bd) closeModal(bd.id);
     });
   });
-  window.addEventListener("keydown", (e) => {
+  window.addEventListener("keydown", async (e) => {
     if (e.key === "Escape") {
       ["dedup-modal", "pro-modal", "audit-modal", "inspector-modal", "folder-peek-modal", "folder-modal"].forEach(closeModal);
+      return;
     }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "o") {
+      const activeTag = document.activeElement?.tagName?.toLowerCase() || "";
+      const anyModalOpen = ["dedup-modal", "pro-modal", "audit-modal", "inspector-modal", "folder-peek-modal", "folder-modal"].some(
+        (id) => !document.getElementById(id)?.hidden
+      );
+      if (anyModalOpen || ["input", "textarea", "select"].includes(activeTag) || state.isSorting) return;
+      e.preventDefault();
+      if (getDesktopBridge()?.pick_folder) {
+        const chosen = await pickNativeFolder(state.currentPath);
+        if (chosen) await loadAndScan(chosen);
+      } else {
+        folderPicker.open(state.currentPath);
+      }
+    }
+  });
+
+  window.addEventListener("pywebviewready", () => {
+    syncDesktopModeUI();
   });
 
   els.btnOpenFolder.addEventListener("click", () => folderPicker.open(state.currentPath));
   els.btnChooseAnother.addEventListener("click", () => folderPicker.open(state.currentPath));
+  if (els.btnPickTargetRoot) {
+    els.btnPickTargetRoot.addEventListener("click", async () => {
+      const chosen = await pickNativeFolder(els.optTargetRoot?.value || state.currentPath);
+      if (chosen && els.optTargetRoot) {
+        els.optTargetRoot.value = chosen;
+      }
+    });
+  }
+  if (els.btnPeekOpenExplorer) {
+    els.btnPeekOpenExplorer.addEventListener("click", () => openPathInExplorer(state.peekCurrentPath));
+  }
+  if (els.btnOpenRootExplorer) {
+    els.btnOpenRootExplorer.addEventListener("click", () =>
+      openPathInExplorer(state.proOptions.targetRoot || state.currentPath)
+    );
+  }
+  const _bindDesktopExport = (anchorEl, ext) => {
+    if (!anchorEl) return;
+    anchorEl.addEventListener("click", async (e) => {
+      const bridge = getDesktopBridge();
+      if (!bridge || typeof bridge.save_export !== "function") return;
+      const href = anchorEl.getAttribute("href") || "";
+      if (!href || !href.startsWith("/api/export/")) return;
+      e.preventDefault();
+      const jobId = state.latestUndoJob?.job_id || "report";
+      const res = await bridge.save_export(href, `loc-hinh-anh-pro-${jobId}.${ext}`);
+      if (res?.ok && res.saved_path) {
+        showToast(`Đã lưu báo cáo tại: ${res.saved_path}`, "success");
+      } else if (res && !res.cancelled && res.error) {
+        showToast(res.error, "error");
+      }
+    });
+  };
+  _bindDesktopExport(els.btnExportCsv, "csv");
+  _bindDesktopExport(els.btnExportHtml, "html");
+  if (els.btnVisionGetKey) {
+    els.btnVisionGetKey.addEventListener("click", () => openExternalUrl("https://aistudio.google.com/apikey"));
+  }
   els.btnProOptions.addEventListener("click", () => openProModal(false));
   els.btnOpenDedup.addEventListener("click", openDedupModal);
   els.btnRescan.addEventListener("click", () => loadAndScan(state.currentPath));
@@ -3809,6 +3994,14 @@ async function init() {
   choreographer.setPerfMode(state.proOptions.animMode);
   updateSoundIcon();
   bindEvents();
+  syncDesktopModeUI();
+  try {
+    const health = await API.getHealth();
+    state.desktop.active = Boolean(health?.desktop_mode || getDesktopBridge());
+    state.desktop.platform = health?.platform || state.desktop.platform || "";
+    state.desktop.frozen = Boolean(health?.frozen);
+  } catch (_) {}
+  syncDesktopModeUI();
   await Promise.all([renderRulesList(), refreshVisionStatus(), refreshLearningMemory()]);
   try {
     const drives = await API.getDrives();

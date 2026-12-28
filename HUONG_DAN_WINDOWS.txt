@@ -1,0 +1,35 @@
+================================================================
+  LỌC HÌNH ẢNH PRO v4.2 — HƯỚNG DẪN SỬ DỤNG TRÊN WINDOWS
+================================================================
+
+1. CÁCH MỞ ỨNG DỤNG (KHÔNG CẦN CÀI PYTHON)
+   - Giải nén toàn bộ file .zip ra một thư mục (ví dụ: D:\LocHinhAnhPro\).
+   - LƯU Ý: Không chạy trực tiếp bên trong file .zip chưa giải nén.
+   - Nhấp đúp vào: LocHinhAnhPro.exe
+
+2. NẾU WINDOWS SMARTSCREEN HIỆN CẢNH BÁO
+   - Do đây là ứng dụng cá nhân mã nguồn mở chưa mua chứng chỉ ký số thương mại,
+     lần chạy đầu Windows có thể hiện màn hình xanh "Windows protected your PC".
+   - Hãy bấm:  "More info" (Thông tin thêm)  ->  "Run anyway" (Vẫn chạy).
+
+3. GẮN GEMINI API KEY (CHỈ CẦN LÀM 1 LẦN DUY NHẤT)
+   - Lần đầu mở app, bấm nút "Lấy API Key miễn phí" (mở Google AI Studio) để tạo key.
+   - Sau đó bấm "Gắn Gemini API Key ngay", dán key và bấm "Lưu key".
+   - Key được lưu VĨNH VIỄN trong:
+       * Windows Credential Manager (mã hóa theo tài khoản Windows của bạn)
+       * %APPDATA%\LocHinhAnhPro\vision_config.json
+   - Khi tải bản cập nhật .zip mới sau này, toàn bộ key, cache AI, trí nhớ học gu
+     và lịch sử vẫn được giữ nguyên 100%.
+
+4. CHỌN THƯ MỤC & XUẤT BÁO CÁO GỐC WINDOWS
+   - Bấm "Đổi" (hoặc phím tắt Ctrl+O) -> "Chọn từ Windows Explorer..."
+   - Sau khi sắp xếp xong, có thể bấm "Mở trong Explorer" để xem kết quả ngay.
+   - Xuất báo cáo CSV/HTML sẽ mở hộp thoại Save As gốc của Windows.
+
+5. XỬ LÝ SỰ CỐ / NHẬT KÝ
+   - Nhật ký chạy ứng dụng: %APPDATA%\LocHinhAnhPro\desktop.log
+   - Yêu cầu hệ thống: Windows 10/11 64-bit (có sẵn Microsoft Edge WebView2 Runtime).
+     Nếu máy thiếu WebView2, tải tại:
+     https://developer.microsoft.com/en-us/microsoft-edge/webview2/
+   - Trang phát hành & cập nhật mới nhất:
+     https://github.com/dinhlaminkorea-lang/loc-hinh-anh-pro/releases

@@ -22,20 +22,28 @@ try:
 except ImportError:
     HEIF_AVAILABLE = False
 
+from .app_paths import get_assets_dir, get_demo_media_dir
+
 BASE_DIR = Path(__file__).resolve().parent.parent
-ASSETS_DIR = Path(__file__).resolve().parent / "assets"
-DEMO_MEDIA_DIR = BASE_DIR / "demo_media"
+ASSETS_DIR = get_assets_dir()
+DEMO_MEDIA_DIR = get_demo_media_dir()
 
 
 def _load_font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
     candidates = (
         [
+            "C:/Windows/Fonts/segoeuib.ttf",
+            "C:/Windows/Fonts/arialbd.ttf",
+            "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
             "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
             "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
             "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
         ]
         if bold
         else [
+            "C:/Windows/Fonts/segoeui.ttf",
+            "C:/Windows/Fonts/arial.ttf",
+            "/System/Library/Fonts/Supplemental/Arial.ttf",
             "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
             "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
             "/usr/share/fonts/truetype/freefont/FreeSans.ttf",

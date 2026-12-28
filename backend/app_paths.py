@@ -31,6 +31,70 @@ def get_persistent_data_dir() -> Path:
     return Path(xdg) / "loc-hinh-anh-pro"
 
 
+def is_frozen() -> bool:
+    """Return True when running inside a PyInstaller/frozen executable."""
+    return bool(getattr(sys, "frozen", False))
+
+
+def get_bundle_root() -> Path:
+    """Return the read-only bundle root (sys._MEIPASS when frozen, else repository root)."""
+    meipass = getattr(sys, "_MEIPASS", None)
+    if is_frozen() and meipass:
+        return Path(meipass).resolve()
+    return REPO_ROOT
+
+
+def get_frontend_dir() -> Path:
+    """Return the bundled frontend directory."""
+    return get_bundle_root() / "frontend"
+
+
+def get_assets_dir() -> Path:
+    """Return the bundled backend/assets directory."""
+    return get_bundle_root() / "backend" / "assets"
+
+
+def get_app_icon_path() -> Path:
+    """Return path to the multi-resolution application icon."""
+    return get_assets_dir() / "app_icon.ico"
+
+
+def get_demo_media_dir() -> Path:
+    """Return writable demo_media directory (placed under persistent data dir when frozen)."""
+    override = (os.environ.get("LOC_HINH_ANH_DEMO_DIR") or "").strip()
+    if override:
+        return Path(override).expanduser().resolve()
+    if is_frozen():
+        return get_persistent_data_dir() / "demo_media"
+    return REPO_ROOT / "demo_media"
+
+
+def configure_frozen_ssl_certs() -> Optional[str]:
+    """Ensure SSL CA bundle env vars point to certifi inside frozen builds."""
+    try:
+        import certifi
+
+        ca_path = certifi.where()
+    except Exception:
+        return None
+    if ca_path and os.path.exists(ca_path):
+        if not os.environ.get("SSL_CERT_FILE"):
+            os.environ["SSL_CERT_FILE"] = ca_path
+        os.environ.setdefault("REQUESTS_CA_BUNDLE", ca_path)
+        return ca_path
+    return None
+
+
+def configure_utf8_stdio() -> None:
+    """Safely configure stdout/stderr to UTF-8 with replacement on Windows consoles."""
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None and hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
 def _atomic_write_text(target_path: Path, content: str, chmod_secret: bool = False) -> None:
     target_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = target_path.with_name(f"{target_path.name}.tmp.{os.getpid()}")

@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from backend.app_paths import configure_utf8_stdio
 from backend.vision_ai import (
     VISION_CONFIG_FILE,
     get_vision_status,
@@ -45,13 +46,14 @@ def _persist_windows_user_env(key: str) -> bool:
 
 
 def main() -> int:
+    configure_utf8_stdio()
     parser = argparse.ArgumentParser(description="Cài đặt Gemini API Key cho Lọc Hình Ảnh Pro")
     parser.add_argument("--key", help="Truyền trực tiếp Gemini API Key (tùy chọn)")
     parser.add_argument("--test-only", action="store_true", help="Chỉ kiểm tra kết nối với key đã lưu")
     args = parser.parse_args()
 
     print("=" * 64)
-    print("  Lọc Hình Ảnh Pro v4.1 — Cài đặt Gemini API Key (AI Lớp 2)")
+    print("  Lọc Hình Ảnh Pro v4.2 — Cài đặt Gemini API Key (AI Lớp 2)")
     print("=" * 64)
     st = get_vision_status()
     print(f"Đường dẫn lưu vĩnh viễn: {VISION_CONFIG_FILE}")

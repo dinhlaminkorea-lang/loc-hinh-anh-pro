@@ -1,0 +1,123 @@
+name: Build Windows Desktop (.exe)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: |
+            requirements.txt
+            requirements-desktop.txt
+
+      - name: Install desktop dependencies & PyInstaller
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-desktop.txt "pyinstaller>=6.10"
+
+      - name: Run unit tests on Windows
+        shell: pwsh
+        run: python -m unittest tests/test_backend.py -v
+
+      - name: Build LocHinhAnhPro.exe (--onedir)
+        shell: pwsh
+        run: pyinstaller --clean --noconfirm LocHinhAnhPro.spec
+
+      - name: Smoke-test frozen LocHinhAnhPro.exe
+        shell: pwsh
+        run: |
+          $exePath = ".\dist\LocHinhAnhPro\LocHinhAnhPro.exe"
+          if (-not (Test-Path $exePath)) {
+            Write-Error "Missing built executable: $exePath"
+            exit 1
+          }
+          $p = Start-Process -FilePath $exePath `
+            -ArgumentList "--smoke-test","--require-webview","--smoke-test-out","smoke_result.json" `
+            -Wait -PassThru
+          Write-Host "Smoke test exit code: $($p.ExitCode)"
+          if (Test-Path "smoke_result.json") {
+            Write-Host "=== smoke_result.json ==="
+            Get-Content "smoke_result.json"
+          } else {
+            Write-Warning "smoke_result.json was not created."
+          }
+          if ($p.ExitCode -ne 0) {
+            Write-Host "=== desktop.log ==="
+            Get-Content "$env:APPDATA\LocHinhAnhPro\desktop.log" -ErrorAction SilentlyContinue
+            exit $p.ExitCode
+          }
+
+      - name: Package LocHinhAnhPro-Windows-x64.zip
+        shell: pwsh
+        run: |
+          Copy-Item "HUONG_DAN_WINDOWS.txt" ".\dist\LocHinhAnhPro\HUONG_DAN_WINDOWS.txt" -Force
+          Copy-Item "README.md" ".\dist\LocHinhAnhPro\README.md" -Force
+          if (Test-Path "LocHinhAnhPro-Windows-x64.zip") {
+            Remove-Item "LocHinhAnhPro-Windows-x64.zip" -Force
+          }
+          Compress-Archive -Path ".\dist\LocHinhAnhPro\*" -DestinationPath "LocHinhAnhPro-Windows-x64.zip" -CompressionLevel Optimal
+          $hash = (Get-FileHash "LocHinhAnhPro-Windows-x64.zip" -Algorithm SHA256).Hash
+          $sizeMb = [math]::Round((Get-Item "LocHinhAnhPro-Windows-x64.zip").Length / 1MB, 2)
+          Write-Host "Built LocHinhAnhPro-Windows-x64.zip ($sizeMb MB) SHA256=$hash"
+          "SHA256=$hash" >> $env:GITHUB_ENV
+          "ZIP_SIZE_MB=$sizeMb" >> $env:GITHUB_ENV
+
+      - name: Upload Windows ZIP artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LocHinhAnhPro-Windows-x64
+          path: LocHinhAnhPro-Windows-x64.zip
+          retention-days: 30
+
+      - name: Publish GitHub Release (on v* tags)
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          $notes = @"
+          ## Lọc Hình Ảnh Pro $env:TAG — Bản đóng gói Windows Desktop (.exe)
+
+          **Không cần cài Python!** Giải nén toàn bộ file ``LocHinhAnhPro-Windows-x64.zip`` và nhấp đúp ``LocHinhAnhPro.exe`` để sử dụng ngay.
+
+          ### Điểm mới nổi bật
+          - Cửa sổ Desktop gốc Windows (**Edge WebView2**), chọn thư mục bằng **Windows Explorer** (``Ctrl+O``), mở thư mục kết quả ngay trong Explorer và lưu báo cáo CSV/HTML bằng hộp thoại Save As.
+          - Lưu **Gemini API Key** vĩnh viễn vào **Windows Credential Manager + ``%APPDATA%\LocHinhAnhPro``** (không mất khi cập nhật app).
+          - Bắt buộc **AI Lớp 2 (Gemini Vision)** nhìn nội dung ảnh/video thật (ghép 3 khung hình video) trước khi phân loại — không đoán mò Lớp 1.
+          - Đã vượt qua toàn bộ unit test và smoke-test trực tiếp trên Windows 64-bit.
+
+          ### Lưu ý Windows SmartScreen
+          Nếu Windows hiện cảnh báo "Windows protected your PC" (do ứng dụng cá nhân chưa mua chữ ký số thương mại), bấm **More info → Run anyway**.
+
+          **Tệp đính kèm:** ``LocHinhAnhPro-Windows-x64.zip`` ($env:ZIP_SIZE_MB MB)
+          **SHA-256:** ``$env:SHA256``
+          "@
+          Set-Content -Path "release_notes.md" -Value $notes -Encoding UTF8
+          gh release view "$env:TAG" >$null 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload "$env:TAG" "LocHinhAnhPro-Windows-x64.zip" --clobber
+            gh release edit "$env:TAG" --title "Lọc Hình Ảnh Pro $env:TAG (Windows Desktop .exe)" --notes-file "release_notes.md"
+          } else {
+            gh release create "$env:TAG" "LocHinhAnhPro-Windows-x64.zip" `
+              --title "Lọc Hình Ảnh Pro $env:TAG (Windows Desktop .exe)" `
+              --notes-file "release_notes.md"
+          }

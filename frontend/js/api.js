@@ -74,6 +74,13 @@ const API = {
     return this.request(`/api/fs/list?path=${encodeURIComponent(path)}`);
   },
 
+  revealInExplorer(path) {
+    return this.request("/api/fs/reveal", {
+      method: "POST",
+      body: JSON.stringify({ path }),
+    });
+  },
+
   resetDemo() {
     return this.request("/api/demo/reset", { method: "POST" });
   },

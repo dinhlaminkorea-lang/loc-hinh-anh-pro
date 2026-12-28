@@ -4430,5 +4430,69 @@ button {
   color: #fde68a;
 }
 
+/* v4.2 Native Desktop Integration */
+.native-explorer-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  width: 100%;
+  margin-bottom: 10px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(217, 78, 40, 0.32);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s ease, transform 0.12s ease, border-color 0.15s ease;
+}
 
+.native-explorer-btn:hover {
+  background: var(--accent);
+  color: #ffffff;
+  border-color: var(--accent);
+  transform: translateY(-1px);
+}
 
+.native-explorer-btn[hidden] {
+  display: none;
+}
+
+.target-root-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.target-root-row .picker-path-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.target-root-row .subtle-action-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.vision-gate-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+[data-theme="dark"] .native-explorer-btn {
+  background: rgba(217, 78, 40, 0.16);
+  color: #fdba74;
+  border-color: rgba(217, 78, 40, 0.42);
+}
+
+[data-theme="dark"] .native-explorer-btn:hover {
+  background: var(--accent);
+  color: #ffffff;
+  border-color: var(--accent);
+}

@@ -2,10 +2,11 @@
  * Drive & Folder Picker Modal controller for Lọc Hình Ảnh Pro.
  */
 class FolderPicker {
-  constructor({ onSelectFolder, onResetDemo, onToast }) {
+  constructor({ onSelectFolder, onResetDemo, onToast, onPickNative = null }) {
     this.onSelectFolder = onSelectFolder;
     this.onResetDemo = onResetDemo;
     this.onToast = onToast;
+    this.onPickNative = onPickNative;
 
     this.modal = document.getElementById("folder-modal");
     this.drivesList = document.getElementById("drives-list");
@@ -17,12 +18,21 @@ class FolderPicker {
     this.selectedPreview = document.getElementById("picker-selected-preview");
     this.btnConfirm = document.getElementById("btn-confirm-folder");
     this.btnResetDemo = document.getElementById("btn-reset-demo-modal");
+    this.btnNativePick = document.getElementById("btn-native-explorer-pick");
 
     this.currentPath = "";
     this.parentPath = null;
     this.drives = [];
 
     this._bindEvents();
+  }
+
+  setNativePickerEnabled(enabled, label = "Chọn từ Windows Explorer...") {
+    if (!this.btnNativePick) return;
+    this.btnNativePick.hidden = !enabled;
+    const span = this.btnNativePick.querySelector("span");
+    if (span) span.textContent = label;
+    else this.btnNativePick.textContent = label;
   }
 
   _bindEvents() {
@@ -46,6 +56,14 @@ class FolderPicker {
       this.close();
       await this.onResetDemo();
     });
+
+    if (this.btnNativePick) {
+      this.btnNativePick.addEventListener("click", async () => {
+        if (typeof this.onPickNative === "function") {
+          await this.onPickNative();
+        }
+      });
+    }
   }
 
   async open(initialPath = "") {

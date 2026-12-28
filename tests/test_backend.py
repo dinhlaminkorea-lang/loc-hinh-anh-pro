@@ -1175,6 +1175,134 @@ class TestLocHinhAnhProV30(unittest.TestCase):
                 if orig_gg is not None:
                     os.environ["GOOGLE_API_KEY"] = orig_gg
 
+    def test_v42_app_paths_frozen_and_windows_reserved_names(self) -> None:
+        from backend import app_paths
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_meipass = Path(tmp) / "bundle"
+            fake_data = Path(tmp) / "appdata"
+            orig_frozen = getattr(sys, "frozen", None)
+            orig_meipass = getattr(sys, "_MEIPASS", None)
+            orig_data_env = os.environ.get("LOC_HINH_ANH_DATA_DIR")
+            orig_demo_env = os.environ.get("LOC_HINH_ANH_DEMO_DIR")
+            try:
+                os.environ["LOC_HINH_ANH_DATA_DIR"] = str(fake_data)
+                os.environ.pop("LOC_HINH_ANH_DEMO_DIR", None)
+                sys.frozen = True  # type: ignore[attr-defined]
+                sys._MEIPASS = str(fake_meipass)  # type: ignore[attr-defined]
+
+                self.assertTrue(app_paths.is_frozen())
+                self.assertEqual(app_paths.get_bundle_root(), fake_meipass.resolve())
+                self.assertEqual(app_paths.get_frontend_dir(), fake_meipass.resolve() / "frontend")
+                self.assertEqual(app_paths.get_assets_dir(), fake_meipass.resolve() / "backend" / "assets")
+                self.assertEqual(app_paths.get_demo_media_dir(), fake_data.resolve() / "demo_media")
+            finally:
+                if orig_frozen is None:
+                    if hasattr(sys, "frozen"):
+                        delattr(sys, "frozen")
+                else:
+                    sys.frozen = orig_frozen  # type: ignore[attr-defined]
+                if orig_meipass is None:
+                    if hasattr(sys, "_MEIPASS"):
+                        delattr(sys, "_MEIPASS")
+                else:
+                    sys._MEIPASS = orig_meipass  # type: ignore[attr-defined]
+                if orig_data_env is None:
+                    os.environ.pop("LOC_HINH_ANH_DATA_DIR", None)
+                else:
+                    os.environ["LOC_HINH_ANH_DATA_DIR"] = orig_data_env
+                if orig_demo_env is None:
+                    os.environ.pop("LOC_HINH_ANH_DEMO_DIR", None)
+                else:
+                    os.environ["LOC_HINH_ANH_DEMO_DIR"] = orig_demo_env
+
+        icon_path = app_paths.get_app_icon_path()
+        self.assertTrue(icon_path.is_file(), f"Missing generated icon at {icon_path}")
+
+        self.assertEqual(organizer.sanitize_folder_name("CON"), "CON_folder")
+        self.assertEqual(organizer.sanitize_folder_name("NUL"), "NUL_folder")
+        self.assertEqual(organizer.sanitize_folder_name("aux"), "aux_folder")
+        self.assertEqual(organizer.sanitize_folder_name("COM1"), "COM1_folder")
+
+    def test_v42_health_desktop_metadata_and_reveal_safety(self) -> None:
+        from starlette.requests import Request
+        from fastapi import HTTPException
+        import app as main_app
+        from backend.models import RevealPathRequest
+
+        health = main_app.health()
+        self.assertEqual(health["version"], "4.2.0")
+        self.assertIn("desktop_mode", health)
+        self.assertIn("frozen", health)
+        self.assertIn("platform", health)
+
+        def _make_req(host: str = "127.0.0.1") -> Request:
+            scope = {
+                "type": "http",
+                "method": "POST",
+                "path": "/api/fs/reveal",
+                "headers": [],
+                "client": (host, 50000),
+            }
+            return Request(scope)
+
+        # Remote host rejected
+        with self.assertRaises(HTTPException) as ctx_remote:
+            main_app.fs_reveal(RevealPathRequest(path=str(DEMO_MEDIA_DIR)), _make_req("192.168.1.9"))
+        self.assertEqual(ctx_remote.exception.status_code, 403)
+
+        # System path rejected
+        with self.assertRaises(HTTPException) as ctx_sys:
+            main_app.fs_reveal(RevealPathRequest(path="/etc"), _make_req("127.0.0.1"))
+        self.assertEqual(ctx_sys.exception.status_code, 403)
+
+        # Missing path returns 404
+        with self.assertRaises(HTTPException) as ctx_missing:
+            main_app.fs_reveal(RevealPathRequest(path=str(DEMO_MEDIA_DIR / "__nope_dir__")), _make_req("127.0.0.1"))
+        self.assertEqual(ctx_missing.exception.status_code, 404)
+
+        # Safe path simulated cleanly
+        orig_no_open = os.environ.get("LOC_HINH_ANH_NO_OPEN")
+        try:
+            os.environ["LOC_HINH_ANH_NO_OPEN"] = "1"
+            res = main_app.fs_reveal(RevealPathRequest(path=str(DEMO_MEDIA_DIR)), _make_req("127.0.0.1"))
+            self.assertTrue(res["ok"])
+            self.assertTrue(res["simulated"])
+            self.assertEqual(Path(res["path"]), DEMO_MEDIA_DIR.resolve())
+        finally:
+            if orig_no_open is None:
+                os.environ.pop("LOC_HINH_ANH_NO_OPEN", None)
+            else:
+                os.environ["LOC_HINH_ANH_NO_OPEN"] = orig_no_open
+
+    def test_v42_desktop_app_smoke_test_cli(self) -> None:
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_json = Path(tmp) / "smoke.json"
+            data_dir = Path(tmp) / "appdata"
+            env = dict(os.environ)
+            env["LOC_HINH_ANH_DATA_DIR"] = str(data_dir)
+            env["LOC_HINH_ANH_DEMO_DIR"] = str(DEMO_MEDIA_DIR)
+            proc = subprocess.run(
+                [sys.executable, str(PROJECT_ROOT / "desktop_app.py"), "--smoke-test", "--smoke-test-out", str(out_json)],
+                cwd=str(PROJECT_ROOT),
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(proc.returncode, 0, msg=f"stderr={proc.stderr}\nstdout={proc.stdout}")
+            self.assertTrue(out_json.is_file())
+            report = json.loads(out_json.read_text(encoding="utf-8"))
+            self.assertTrue(report["ok"], msg=f"Smoke report errors: {report.get('errors')}")
+            self.assertEqual(report["version"], "4.2.0")
+            self.assertTrue(report["checks"]["api_health"])
+            self.assertTrue(report["checks"]["index_html_served"])
+            self.assertTrue(report["checks"]["frontend_index_exists"])
+            self.assertTrue(report["checks"]["app_icon_exists"])
+
 
 if __name__ == "__main__":
     unittest.main()
+

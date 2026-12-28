@@ -1,4 +1,4 @@
-"""FastAPI server and desktop launcher for Lọc Hình Ảnh Pro v4.0."""
+"""FastAPI server and desktop launcher for Lọc Hình Ảnh Pro v4.2."""
 
 from __future__ import annotations
 
@@ -6,17 +6,19 @@ import argparse
 import os
 import platform
 import string
+import subprocess
 import threading
 import webbrowser
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from backend.ai_classifier import build_audit_report, build_suggestion_plan
+from backend.app_paths import configure_utf8_stdio, get_frontend_dir, is_frozen
 from backend.dup_cleaner import (
     build_duplicate_groups_payload,
     cleanup_duplicates,
@@ -42,6 +44,7 @@ from backend.models import (
     OrganizeRequest,
     RefileRequest,
     RestoreTrashRequest,
+    RevealPathRequest,
     ScanRequest,
     SuggestRequest,
     UndoRequest,
@@ -84,7 +87,7 @@ from backend.scanner import (
 )
 
 BASE_DIR = Path(__file__).resolve().parent
-FRONTEND_DIR = BASE_DIR / "frontend"
+FRONTEND_DIR = get_frontend_dir()
 
 
 @asynccontextmanager
@@ -93,7 +96,7 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="Lọc Hình Ảnh Pro", version="4.1.0", lifespan=lifespan)
+app = FastAPI(title="Lọc Hình Ảnh Pro", version="4.2.0", lifespan=lifespan)
 
 
 def _count_direct_media(folder: Path) -> int:
@@ -194,8 +197,11 @@ def _discover_drives() -> list[dict]:
 def health() -> dict:
     return {
         "status": "ok",
-        "version": "4.1.0",
+        "version": "4.2.0",
         "app": "Lọc Hình Ảnh Pro",
+        "desktop_mode": os.environ.get("LOC_HINH_ANH_DESKTOP") == "1",
+        "frozen": is_frozen(),
+        "platform": platform.system(),
         "demo_path": str(DEMO_MEDIA_DIR.resolve()),
         "demo_ready": DEMO_MEDIA_DIR.exists() and any(DEMO_MEDIA_DIR.iterdir()),
     }
@@ -244,6 +250,35 @@ def fs_list(path: str = Query(..., description="Đường dẫn thư mục cần
         "is_safe": is_safe_workspace_path(target),
         "folders": subdirs,
     }
+
+
+@app.post("/api/fs/reveal")
+def fs_reveal(req: RevealPathRequest, request: Request) -> dict:
+    client_host = request.client.host if request.client else None
+    if client_host not in (None, "127.0.0.1", "::1", "localhost", "testclient"):
+        raise HTTPException(status_code=403, detail="Chỉ hỗ trợ mở Explorer trên máy cục bộ.")
+    raw = (req.path or "").strip()
+    if not raw:
+        raise HTTPException(status_code=400, detail="Thiếu đường dẫn cần mở.")
+    target = Path(raw).expanduser().resolve()
+    if not target.exists():
+        raise HTTPException(status_code=404, detail="Đường dẫn không tồn tại.")
+    if not is_safe_workspace_path(target):
+        raise HTTPException(status_code=403, detail="Thư mục hệ thống được bảo vệ.")
+    folder = target.parent if target.is_file() else target
+    if os.environ.get("LOC_HINH_ANH_NO_OPEN") == "1":
+        return {"ok": True, "path": str(folder), "simulated": True}
+    try:
+        sys_name = platform.system()
+        if sys_name == "Windows":
+            os.startfile(str(folder))  # type: ignore[attr-defined]
+        elif sys_name == "Darwin":
+            subprocess.Popen(["open", str(folder)])
+        else:
+            subprocess.Popen(["xdg-open", str(folder)])
+        return {"ok": True, "path": str(folder)}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Không thể mở trình quản lý tệp: {exc}")
 
 
 @app.post("/api/demo/reset")
@@ -691,7 +726,11 @@ def api_folder_contents(path: str = Query(..., description="Đường dẫn thư
 
 @app.get("/")
 def serve_index() -> FileResponse:
-    return FileResponse(FRONTEND_DIR / "index.html", media_type="text/html")
+    return FileResponse(
+        FRONTEND_DIR / "index.html",
+        media_type="text/html",
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 app.mount("/css", StaticFiles(directory=str(FRONTEND_DIR / "css")), name="css")
@@ -699,6 +738,7 @@ app.mount("/js", StaticFiles(directory=str(FRONTEND_DIR / "js")), name="js")
 
 
 def main() -> None:
+    configure_utf8_stdio()
     parser = argparse.ArgumentParser(description="Lọc Hình Ảnh Pro")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
