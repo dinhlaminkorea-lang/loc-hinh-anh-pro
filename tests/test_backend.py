@@ -17,7 +17,8 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from backend import cache_db, dup_cleaner, organizer, quality_dedup, reporter, rules_store
+from backend import app_paths, cache_db, dup_cleaner, organizer, quality_dedup, reporter, rules_store
+app_paths.configure_utf8_stdio()
 from backend.ai_classifier import build_audit_report, build_suggestion_plan
 from backend.geocoder import reverse_geocode
 from backend.models import HistoryEntry, OrganizeFolderSpec, OrganizeRequest
@@ -58,8 +59,12 @@ class TestLocHinhAnhProV30(unittest.TestCase):
             self.assertEqual(match[1], expected_city)
 
     def test_path_safety_and_sanitize(self) -> None:
-        self.assertFalse(is_safe_workspace_path(Path("/")))
-        self.assertFalse(is_safe_workspace_path(Path("/etc")))
+        if sys.platform == "win32":
+            self.assertFalse(is_safe_workspace_path(Path("C:\\")))
+            self.assertFalse(is_safe_workspace_path(Path("C:\\Windows")))
+        else:
+            self.assertFalse(is_safe_workspace_path(Path("/")))
+            self.assertFalse(is_safe_workspace_path(Path("/etc")))
         self.assertTrue(is_safe_workspace_path(DEMO_MEDIA_DIR))
         self.assertEqual(organizer.sanitize_folder_name("../../hack<>:\"/\\|?*test"), "hack test")
         self.assertEqual(organizer.sanitize_folder_name("   ...  "), "Thư mục mới")
@@ -1252,8 +1257,9 @@ class TestLocHinhAnhProV30(unittest.TestCase):
         self.assertEqual(ctx_remote.exception.status_code, 403)
 
         # System path rejected
+        sys_path = "C:\\Windows" if sys.platform == "win32" else "/etc"
         with self.assertRaises(HTTPException) as ctx_sys:
-            main_app.fs_reveal(RevealPathRequest(path="/etc"), _make_req("127.0.0.1"))
+            main_app.fs_reveal(RevealPathRequest(path=sys_path), _make_req("127.0.0.1"))
         self.assertEqual(ctx_sys.exception.status_code, 403)
 
         # Missing path returns 404
@@ -1290,6 +1296,8 @@ class TestLocHinhAnhProV30(unittest.TestCase):
                 env=env,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=60,
             )
             self.assertEqual(proc.returncode, 0, msg=f"stderr={proc.stderr}\nstdout={proc.stdout}")
