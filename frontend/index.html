@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Lọc Hình Ảnh Pro v4.3 — Turbo AI Vision Studio</title>
+  <title>Lọc Hình Ảnh Pro v4.4 — Hyper-Speed AI Vision Studio</title>
   <meta
     name="description"
     content="Phần mềm phân loại hình ảnh và video tốc độ cao, tối ưu cho Sony Alpha (ARW/XAVC XML) và iPhone (HEIC/Live Photo), AI Lớp 2 (Gemini Vision) tăng tốc song song kèm phím tắt kiểu Lightroom."
@@ -43,7 +43,7 @@
         </div>
         <div class="brand-copy">
           <h1>Lọc Hình Ảnh Pro</h1>
-          <p class="brand-subtitle">Sony · iPhone · v4.3 Turbo AI</p>
+          <p class="brand-subtitle">Sony · iPhone · v4.4 Hyper AI</p>
         </div>
       </div>
 
@@ -829,9 +829,9 @@
             <div class="pro-field-row">
               <label for="opt-vision-model">Model Gemini Vision:</label>
               <select id="opt-vision-model" class="folder-reassign-select">
-                <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Nhanh &amp; Tiết kiệm · Khuyên dùng)</option>
-                <option value="gemini-helium">gemini-helium (Chính xác &amp; Thông minh)</option>
-                <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite (Siêu nhẹ / Tốc độ cao)</option>
+                <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite (Nhanh · Khuyên dùng)</option>
+                <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Chậm · Bản cũ)</option>
+                <option value="gemini-helium">gemini-helium (Chính xác cao)</option>
               </select>
             </div>
             <div class="pro-field-row">
@@ -845,11 +845,12 @@
             </div>
           </div>
           <div class="pro-field-row" style="margin-top:8px">
-            <label for="opt-vision-speed">Tốc độ đọc AI Lớp 2 (song song &amp; gộp lô thông minh):</label>
+            <label for="opt-vision-speed">Tốc độ đọc AI Lớp 2 (ghép lưới 4×4, song song &amp; tự kiểm tra sâu):</label>
             <select id="opt-vision-speed" class="folder-reassign-select">
-              <option value="turbo">Siêu nhanh — 4 luồng × 12 ảnh (Khuyên dùng)</option>
-              <option value="balanced">Cân bằng — 3 luồng × 10 ảnh</option>
-              <option value="free_tier">Tiết kiệm Free Tier — 1 luồng × 8 ảnh (tránh giới hạn 429)</option>
+              <option value="hyper">Siêu tốc Lưới 4×4 — 6 luồng × 16 ảnh · Nhanh &amp; Rẻ gấp 4× (Khuyên dùng)</option>
+              <option value="turbo">Nhanh ảnh đơn — 4 luồng × 12 ảnh · Rất nét</option>
+              <option value="balanced">Chuyên sâu — 3 luồng × 10 ảnh · Tua 3 khung video</option>
+              <option value="free_tier">Tiết kiệm Free Tier — 1 luồng × lưới 16 ảnh · Rẻ gấp 4× (tránh 429)</option>
             </select>
           </div>
           <div class="vision-actions-row">
@@ -865,7 +866,7 @@
             <input id="opt-auto-vision" type="checkbox" checked disabled />
             <span>
               <strong>Luôn bật: Tự động AI Lớp 2 nhìn ảnh mới khi mở thư mục (Bắt buộc)</strong>
-              <small>Chỉ phân tích tối đa 40 ảnh đại diện mới mỗi lượt (dùng cache SQLite, không tốn lại lượt cũ). Hệ thống không cho chạy bằng Lớp 1.</small>
+              <small>Chỉ phân tích tối đa 96 ảnh đại diện mới mỗi lượt (ghép lưới 4×4 + cache SQLite, không tốn lại lượt cũ). Hệ thống không cho chạy bằng Lớp 1.</small>
             </span>
           </label>
         </div>
@@ -881,7 +882,7 @@
         </div>
 
         <div id="pro-desktop-card" class="pro-card">
-          <h4>7. Ứng dụng Desktop &amp; Cập nhật (v4.3)</h4>
+          <h4>7. Ứng dụng Desktop &amp; Cập nhật (v4.4)</h4>
           <label class="pro-check-row" id="row-explorer-menu">
             <input id="opt-explorer-context-menu" type="checkbox" />
             <span>
@@ -897,7 +898,7 @@
             </span>
           </label>
           <div class="vision-actions-row" style="margin-top:8px">
-            <span id="update-status-text" class="vision-cache-text mono">Phiên bản hiện tại: v4.3.0</span>
+            <span id="update-status-text" class="vision-cache-text mono">Phiên bản hiện tại: v4.4.0</span>
             <button id="btn-check-update-now" class="subtle-action-btn" type="button">Kiểm tra cập nhật ngay</button>
           </div>
         </div>

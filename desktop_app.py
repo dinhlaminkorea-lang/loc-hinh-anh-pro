@@ -39,8 +39,8 @@ from backend.app_paths import (
     is_frozen,
 )
 
-APP_VERSION = "4.3.0"
-APP_TITLE = "Lọc Hình Ảnh Pro v4.3"
+APP_VERSION = "4.4.0"
+APP_TITLE = "Lọc Hình Ảnh Pro v4.4"
 MAX_LOG_BYTES = 1_048_576  # 1 MB
 
 

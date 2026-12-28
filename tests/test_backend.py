@@ -883,7 +883,7 @@ class TestLocHinhAnhProV30(unittest.TestCase):
             try:
                 cfg = vision_ai.load_vision_config()
                 self.assertTrue(cfg["auto_vision_on_scan"])
-                self.assertEqual(cfg["auto_vision_limit"], 40)
+                self.assertEqual(cfg["auto_vision_limit"], 96)
 
                 # 2. Record a user correction on a payslip item
                 src_item = MediaItem(
@@ -1236,7 +1236,7 @@ class TestLocHinhAnhProV30(unittest.TestCase):
         from backend.models import RevealPathRequest
 
         health = main_app.health()
-        self.assertEqual(health["version"], "4.3.0")
+        self.assertEqual(health["version"], "4.4.0")
         self.assertIn("desktop_mode", health)
         self.assertIn("frozen", health)
         self.assertIn("platform", health)
@@ -1304,7 +1304,7 @@ class TestLocHinhAnhProV30(unittest.TestCase):
             self.assertTrue(out_json.is_file())
             report = json.loads(out_json.read_text(encoding="utf-8"))
             self.assertTrue(report["ok"], msg=f"Smoke report errors: {report.get('errors')}")
-            self.assertEqual(report["version"], "4.3.0")
+            self.assertEqual(report["version"], "4.4.0")
             self.assertTrue(report["checks"]["api_health"])
             self.assertTrue(report["checks"]["index_html_served"])
             self.assertTrue(report["checks"]["frontend_index_exists"])
@@ -1575,8 +1575,241 @@ class TestLocHinhAnhProV30(unittest.TestCase):
             main_app.DESKTOP_INSTANCE_TOKEN = orig_tok
             main_app.DESKTOP_ACTIVATION_HOOK = orig_hook
 
+    def test_v44_hyperspeed_mosaic_autoverify_migration_and_cache_chat(self) -> None:
+        import base64
+        import io
+        import types
+        from unittest.mock import patch
+        from backend import vision_ai
+        from backend.models import MediaItem, ScanResult, ScanSummary
+        from backend.scanner import CACHE_KEY_INDEX, THUMB_INDEX
+
+        self.assertEqual(vision_ai.DEFAULT_VISION_MODEL, "gemini-3.1-flash-lite")
+        self.assertEqual(vision_ai.DEFAULT_SPEED_PROFILE, "hyper")
+        self.assertEqual(vision_ai.DEFAULT_AUTO_VISION_LIMIT, 96)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tp = Path(tmp)
+            orig_cache_db = cache_db.CACHE_DB_PATH
+            orig_cfg = vision_ai.VISION_CONFIG_FILE
+            orig_dir = vision_ai.APP_DATA_DIR
+            cache_db.CACHE_DB_PATH = tp / "v44_vision.sqlite"
+            vision_ai.APP_DATA_DIR = tp
+            vision_ai.VISION_CONFIG_FILE = tp / "vision_config.json"
+            added_ids: list[str] = []
+            try:
+                # 1. Legacy unpinned config auto-migrates from slow 3.5-flash-lite/turbo to 3.1-flash-lite/hyper
+                vision_ai.VISION_CONFIG_FILE.write_text(
+                    json.dumps(
+                        {
+                            "api_key": "AIzaLegacyTestKey1234567890",
+                            "model": "gemini-3.5-flash-lite",
+                            "speed_profile": "turbo",
+                            "batch_size": 8,
+                            "concurrency": 2,
+                            "auto_vision_limit": 40,
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                mig_cfg = vision_ai.load_vision_config()
+                self.assertEqual(mig_cfg["model"], "gemini-3.1-flash-lite")
+                self.assertFalse(mig_cfg["model_pinned"])
+                self.assertEqual(mig_cfg["speed_profile"], "hyper")
+                self.assertEqual(mig_cfg["batch_size"], 16)
+                self.assertEqual(mig_cfg["concurrency"], 6)
+                self.assertEqual(mig_cfg["auto_vision_limit"], 96)
+
+                # Explicit model selection pins it and persists across reload
+                st_pin = vision_ai.save_vision_config(model="gemini-3.5-flash-lite")
+                self.assertEqual(st_pin["model"], "gemini-3.5-flash-lite")
+                self.assertTrue(st_pin["model_pinned"])
+                self.assertEqual(vision_ai.load_vision_config()["model"], "gemini-3.5-flash-lite")
+
+                # Switch back to hyper + 3.1-flash-lite for mosaic tests
+                st_hyper = vision_ai.save_vision_config(model="gemini-3.1-flash-lite", speed_profile="hyper")
+                self.assertTrue(st_hyper["use_mosaic"])
+                self.assertTrue(st_hyper["fast_video_thumb"])
+
+                # 2. Build 16 synthetic images & verify 4x4 contact sheet dimensions (1024x1024 JPEG)
+                items: list[MediaItem] = []
+                for i in range(16):
+                    fid = f"v44_{i}"
+                    im_path = tp / f"t_{i}.jpg"
+                    Image.new("RGB", (160, 120), ((i * 15) % 255, 110, 160)).save(im_path, format="JPEG", quality=80)
+                    THUMB_INDEX[fid] = im_path
+                    CACHE_KEY_INDEX[fid] = f"v44_k_{i}"
+                    added_ids.append(fid)
+                    items.append(
+                        MediaItem(
+                            id=fid,
+                            filename=f"DSC_{i:04d}.JPG",
+                            path=str(tp / f"DSC_{i:04d}.JPG"),
+                            relative_path=f"DSC_{i:04d}.JPG",
+                            media_type="image",
+                            ext=".jpg",
+                            format_label="JPG",
+                            size_bytes=4096,
+                            taken_at="2026-12-01T10:00:00+00:00",
+                            thumbnail_url=f"/api/thumbnail/{fid}",
+                            media_url=f"/api/media/{fid}",
+                        )
+                    )
+
+                enc16 = vision_ai._encode_batch_parallel(items)
+                sheet_b64, sheet_bytes = vision_ai._build_contact_sheet_b64(enc16, cols=4, cell=256)
+                self.assertGreater(sheet_bytes, 1000)
+                with Image.open(io.BytesIO(base64.b64decode(sheet_b64))) as sheet_img:
+                    self.assertEqual(sheet_img.size, (1024, 1024))
+
+                # 3. Hyper mode index sends 1 mosaic image (res=high) & triggers Pass-2 Auto-Verify ONLY on low-conf (#2) and doc (#5)
+                recorded_calls: list[dict] = []
+
+                class _MosaicMockInteractions:
+                    def create(self, model, store, input, response_format, generation_config=None):
+                        recorded_calls.append({"model": model, "input": input, "schema": response_format["schema"]})
+                        props = response_format["schema"]["properties"]
+                        if "matches" in props:
+                            # Cache-first text semantic rerank mock
+                            return types.SimpleNamespace(
+                                output_text=json.dumps(
+                                    {
+                                        "suggested_folder_name": "Hóa đơn đã lưu",
+                                        "matches": [
+                                            {"id": "v44_5", "match_score": 0.93, "match_reason_vi": "Khớp hóa đơn tiền điện OCR"}
+                                        ],
+                                    },
+                                    ensure_ascii=False,
+                                )
+                            )
+                        if "n" in props["items"]["items"]["properties"]:
+                            # Pass 1 mosaic response: #3 (idx 2) low conf=0.62, #6 (idx 5) doc=4
+                            out_items = []
+                            for n in range(1, 17):
+                                if n == 3:
+                                    out_items.append({"n": n, "c": 5, "cf": 0.62, "cap": "Ảnh mờ khó xác định", "tags": ["mờ"]})
+                                elif n == 6:
+                                    out_items.append({"n": n, "c": 4, "cf": 0.90, "cap": "Hóa đơn thanh toán", "tags": ["hóa đơn"]})
+                                else:
+                                    out_items.append({"n": n, "c": 2, "cf": 0.94, "cap": "Phong cảnh đồi núi", "tags": ["núi"]})
+                            return types.SimpleNamespace(output_text=json.dumps({"items": out_items}, ensure_ascii=False))
+                        # Pass 2 single-image verify response
+                        ids = [
+                            str(b["text"]).split()[0].replace("ID=", "")
+                            for b in input
+                            if b.get("type") == "text" and str(b.get("text", "")).startswith("ID=")
+                        ]
+                        out_items = []
+                        for fid in ids:
+                            if fid == "v44_5":
+                                out_items.append({
+                                    "id": fid,
+                                    "category": "Tài liệu & Hóa đơn",
+                                    "confidence": 0.97,
+                                    "caption_vi": "Biên lai tiền điện EVN",
+                                    "tags_vi": ["hóa đơn", "tiền điện"],
+                                    "ocr_text": "EVN 450000 VND",
+                                })
+                            else:
+                                out_items.append({
+                                    "id": fid,
+                                    "category": "Đồ ăn & Ẩm thực",
+                                    "confidence": 0.91,
+                                    "caption_vi": "Tô phở bò nóng hổi",
+                                    "tags_vi": ["phở bò", "ẩm thực"],
+                                    "ocr_text": "",
+                                })
+                        return types.SimpleNamespace(output_text=json.dumps({"items": out_items}, ensure_ascii=False))
+
+                mock_client = types.SimpleNamespace(interactions=_MosaicMockInteractions())
+                scan16 = ScanResult(
+                    scan_id="s_v44",
+                    root_path=str(tp),
+                    recursive=False,
+                    scanned_at="2026-12-01T10:00:00+00:00",
+                    items=items,
+                    summary=ScanSummary(total_files=16, image_count=16),
+                )
+                evts = [
+                    json.loads(line)
+                    for line in vision_ai.index_scan_vision_stream(
+                        scan16,
+                        force=True,
+                        client_factory=lambda _k: mock_client,
+                    )
+                ]
+                start_evt = next(e for e in evts if e["type"] == "start")
+                done_evt = next(e for e in evts if e["type"] == "done")
+                self.assertEqual(start_evt["mode"], "mosaic")
+                self.assertEqual(done_evt["mode"], "mosaic")
+                self.assertEqual(done_evt["analyzed_count"], 16)
+                self.assertEqual(done_evt["verified_count"], 2)
+                self.assertEqual(len(recorded_calls), 2)  # 1 mosaic + 1 verify batch
+
+                pass1_imgs = [b for b in recorded_calls[0]["input"] if b.get("type") == "image"]
+                self.assertEqual(len(pass1_imgs), 1)
+                self.assertEqual(pass1_imgs[0]["resolution"], "high")
+                pass2_imgs = [b for b in recorded_calls[1]["input"] if b.get("type") == "image"]
+                self.assertEqual(len(pass2_imgs), 2)
+
+                by_id = {it.id: it for it in scan16.items}
+                self.assertEqual(by_id["v44_2"].content_category, "Đồ ăn & Ẩm thực")
+                self.assertEqual(by_id["v44_5"].vision_ocr, "EVN 450000 VND")
+
+                # 4. fast_video_thumb=True skips _load_video_storyboard_b64
+                vid_item = MediaItem(
+                    id="v44_vid",
+                    filename="CLIP.MP4",
+                    path=str(tp / "CLIP.MP4"),
+                    relative_path="CLIP.MP4",
+                    media_type="video",
+                    ext=".mp4",
+                    format_label="MP4",
+                    size_bytes=50000,
+                    taken_at="2026-12-01T10:00:00+00:00",
+                    thumbnail_url="/api/thumbnail/v44_vid",
+                    media_url="/api/media/v44_vid",
+                )
+                THUMB_INDEX["v44_vid"] = THUMB_INDEX["v44_0"]
+                added_ids.append("v44_vid")
+                with patch.object(vision_ai, "_load_video_storyboard_b64", side_effect=AssertionError("Should not extract storyboard in fast mode")):
+                    b64_v, is_sb = vision_ai._load_visual_payload_b64(vid_item, use_video_storyboard=False)
+                self.assertTrue(b64_v)
+                self.assertFalse(is_sb)
+
+                # 5. Cache-first chat filter with >=4 cached items sends ZERO images
+                recorded_calls.clear()
+                chat_scan = scan16.model_copy(deep=True)
+                chat_scan.items = chat_scan.items[:6]
+                chat_evts = [
+                    json.loads(line)
+                    for line in vision_ai.run_vision_chat_filter_stream(
+                        chat_scan,
+                        query="lọc hóa đơn tiền điện EVN",
+                        use_vision=True,
+                        client_factory=lambda _k: mock_client,
+                    )
+                ]
+                stage_evt = next(e for e in chat_evts if e["type"] == "stage")
+                res_evt = next(e for e in chat_evts if e["type"] == "result")["response"]
+                self.assertTrue(stage_evt["cache_fast_path"])
+                self.assertEqual(len(recorded_calls), 1)
+                chat_imgs = [b for b in recorded_calls[0]["input"] if b.get("type") == "image"]
+                self.assertEqual(len(chat_imgs), 0)
+                self.assertTrue(res_evt["vision_used"])
+                self.assertEqual(res_evt["vision_cached_hits"], 6)
+                self.assertEqual(res_evt["file_ids"], ["v44_5"])
+            finally:
+                for fid in added_ids:
+                    THUMB_INDEX.pop(fid, None)
+                    CACHE_KEY_INDEX.pop(fid, None)
+                cache_db.CACHE_DB_PATH = orig_cache_db
+                vision_ai.VISION_CONFIG_FILE = orig_cfg
+                vision_ai.APP_DATA_DIR = orig_dir
+
 
 if __name__ == "__main__":
     unittest.main()
+
 
 

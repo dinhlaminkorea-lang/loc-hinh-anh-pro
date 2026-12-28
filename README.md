@@ -1,13 +1,15 @@
-# Lọc Hình Ảnh Pro (v4.3 — Turbo AI Vision, Desktop `.exe` & Phím tắt Pro)
+# Lọc Hình Ảnh Pro (v4.4 — Hyper-Speed AI Vision, Desktop `.exe` & Phím tắt Pro)
 
-Phần mềm phân loại hình ảnh và video thông minh chạy trực tiếp trên máy tính (**bản đóng gói Windows Desktop `.exe` gốc Edge WebView2** hoặc Python/Web trên Windows / macOS / Linux) với giao diện **Studio gọn đẹp 1 hàng tiêu đề**, **AI Lớp 2 (Gemini Vision) tăng tốc song song (4 luồng × 12 ảnh + gộp trùng/cặp + nút Dừng/Tiếp tục)**, **Trí nhớ AI tự học (`learning_memory`)**, **kịch bản 1-click Sony/iPhone**, **phím tắt kiểu Lightroom**, hiệu ứng ảnh/video **bay vào từng thư mục đích bằng GPU WAAPI siêu nhẹ** và tối ưu chuyên sâu cho **Sony (ARW / XAVC XML)** & **iPhone (HEIC / Live Photo / ProRAW)**.
+Phần mềm phân loại hình ảnh và video thông minh chạy trực tiếp trên máy tính (**bản đóng gói Windows Desktop `.exe` gốc Edge WebView2** hoặc Python/Web trên Windows / macOS / Linux) với giao diện **Studio gọn đẹp 1 hàng tiêu đề**, **AI Lớp 2 (Gemini Vision) siêu tốc (`gemini-3.1-flash-lite` + ghép lưới 4×4 + tự kiểm tra lại ảnh khó/hóa đơn + 6 luồng song song)**, **Chat AI lọc siêu tốc từ SQLite cache**, **Trí nhớ AI tự học (`learning_memory`)**, **kịch bản 1-click Sony/iPhone**, **phím tắt kiểu Lightroom**, hiệu ứng ảnh/video **bay vào từng thư mục đích bằng GPU WAAPI siêu nhẹ** và tối ưu chuyên sâu cho **Sony (ARW / XAVC XML)** & **iPhone (HEIC / Live Photo / ProRAW)**.
 
 ## Tính năng nổi bật
 
-1. **Turbo AI Vision & Kiểm soát quét chuyên nghiệp (v4.3)**
-   - **Tăng tốc đọc ảnh 3×–6× (không thêm thư viện ngoài)**: gửi thẳng thumbnail JPEG `≤64KB` không mã hóa lại, gộp cả **cặp RAW+JPG/Live Photo** lẫn **cụm ảnh trùng/burst** thành 1 ảnh đại diện, xử lý song song **4 luồng × 12 ảnh** (tự hạ luồng khi chạm HTTP 429), cấu hình `thinking_level="minimal"`/`"low"`, prompt gọn và ghi cache SQLite theo 1 giao dịch/lô.
-   - **Dự toán trước khi quét lớn (>40 tệp)**: hiển thị số ảnh đại diện, lượt tiết kiệm nhờ dedup/cache, số lô, thời gian dự kiến.
-   - **Nút Dừng / Chạy nối tiếp + ETA**: dừng bất kỳ lúc nào không mất phần đã đọc (tất cả đã lưu cache SQLite); hiển thị tốc độ (`ảnh/giây`) và thời gian còn lại theo thời gian thực.
+1. **Hyper-Speed AI Vision — Nhanh gấp 10×–30× & Rẻ gấp 4× (v4.4)**
+   - **Model mặc định `gemini-3.1-flash-lite`**: phản hồi nhanh gấp ~10×–21× so với `gemini-3.5-flash-lite` trên cùng bộ ảnh; tự nâng cấp cấu hình cũ chưa khóa model.
+   - **Ghép lưới Contact-Sheet 4×4 (16 ảnh / 1 tấm) + JSON mã số gọn**: giảm **4× token ảnh** (`1,089` tokens thay vì `4,480`), chạy song song **6 luồng × 16 ảnh = 96 ảnh cùng lúc** (tự hạ luồng khi chạm HTTP 429).
+   - **Tự kiểm tra 2 vòng (Auto-Verify)**: ảnh độ tin cậy `< 0.78`, bị sót, hoặc *Tài liệu & Hóa đơn* cần đọc chữ nhỏ (OCR) tự được quét lại riêng từng ảnh đơn để giữ độ chính xác tối đa.
+   - **Thumbnail video siêu tốc & Chat AI ưu tiên cache**: không mở lại video gốc nhiều GB ở chế độ Siêu tốc (chỉ tua 3 khung ở chế độ *Chuyên sâu*); trợ lý chat AI lọc trực tiếp trên `caption + tags + OCR` trong SQLite cache trước khi gửi ảnh.
+   - **Dự toán trước khi quét lớn (>96 tệp) + Nút Dừng / Chạy nối tiếp + ETA**: dừng bất kỳ lúc nào không mất phần đã đọc; hiển thị tốc độ (`ảnh/giây`) và thời gian còn lại theo thời gian thực.
 
 2. **Ứng dụng Desktop gốc Windows (`.exe` · Edge WebView2) & Tích hợp sâu (v4.2–v4.3)**
    - **Không cần cài Python**: tải `LocHinhAnhPro-Windows-x64.zip` tại [GitHub Releases](https://github.com/dinhlaminkorea-lang/loc-hinh-anh-pro/releases), giải nén và nhấp đúp `LocHinhAnhPro.exe`.

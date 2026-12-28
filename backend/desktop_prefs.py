@@ -14,7 +14,7 @@ from typing import Any, Callable, Optional
 
 from .app_paths import _atomic_write_text, get_app_icon_path, get_persistent_data_dir, is_frozen
 
-CURRENT_APP_VERSION = "4.3.0"
+CURRENT_APP_VERSION = "4.4.0"
 GITHUB_REPO = "dinhlaminkorea-lang/loc-hinh-anh-pro"
 UPDATE_CACHE_TTL_SECONDS = 86_400  # 24 hours
 MAX_RECENT_FOLDERS = 6

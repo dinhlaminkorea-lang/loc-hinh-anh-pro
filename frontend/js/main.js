@@ -658,7 +658,7 @@ async function checkAppUpdates(force = false) {
       els.optAutoUpdateCheck.checked = info.enabled;
     }
     if (els.updateStatusText) {
-      els.updateStatusText.textContent = info.message || `Phiên bản hiện tại: v${info.current_version || "4.3.0"}`;
+      els.updateStatusText.textContent = info.message || `Phiên bản hiện tại: v${info.current_version || "4.4.0"}`;
     }
     if (els.btnUpdatePill) {
       if (info.update_available && info.latest_version) {
@@ -909,7 +909,7 @@ async function loadAndScan(path) {
       !state.vision.busy
     ) {
       const scanIdSnap = finalScan.scan_id;
-      const limit = Number(st.auto_vision_limit || 40);
+      const limit = Number(st.auto_vision_limit || 96);
       window.setTimeout(() => {
         if (state.scan?.scan_id === scanIdSnap && !state.isSorting && !state.vision.busy) {
           runVisionIndex(false, limit, true);
@@ -1370,6 +1370,7 @@ async function saveVisionApiKeyFromInput({ runTest = true } = {}) {
     const st = await API.saveVisionConfig({
       api_key: apiKey,
       model: els.optVisionModel?.value || null,
+      speed_profile: els.optVisionSpeed?.value || null,
       max_candidates: Number(els.optVisionMaxCandidates?.value || 80),
       auto_vision_on_scan: els.optAutoVision ? els.optAutoVision.checked : true,
     });
@@ -1416,7 +1417,7 @@ async function saveVisionApiKeyFromInput({ runTest = true } = {}) {
       (state.scan.summary?.vision_analyzed_count || 0) < (state.scan.summary?.total_files || 0) &&
       !state.vision.busy
     ) {
-      const limit = Number(st.auto_vision_limit || 40);
+      const limit = Number(st.auto_vision_limit || 96);
       window.setTimeout(() => runVisionIndex(false, limit, true), 150);
     }
     return true;
@@ -1589,7 +1590,7 @@ async function runVisionIndex(force = false, limit = null, silentAuto = false, s
     return;
   }
 
-  // Show quick estimate modal when manually indexing a large folder (>40 unique reps)
+  // Show quick estimate modal when manually indexing a large folder (>96 unique reps)
   if (!silentAuto && !skipEstimate && els.estimateModal) {
     try {
       const est = await API.estimateVision(
@@ -1598,11 +1599,11 @@ async function runVisionIndex(force = false, limit = null, silentAuto = false, s
         limit,
         state.vision.status?.model || null
       );
-      if (est && est.unique_reps > 40) {
+      if (est && est.unique_reps > 96) {
         state.pendingEstimate = { force, limit };
         if (els.estUniqueReps) els.estUniqueReps.textContent = `${est.unique_reps} tệp`;
         if (els.estDedupSaved) els.estDedupSaved.textContent = `${est.dedup_saved} lượt gửi`;
-        if (els.estBatches) els.estBatches.textContent = `${est.batches} lô · ${est.concurrency} luồng`;
+        if (els.estBatches) els.estBatches.textContent = `${est.batches} lô${est.use_mosaic ? " lưới 4×4" : ""} · ${est.concurrency} luồng`;
         if (els.estEta) els.estEta.textContent = `~${est.estimated_seconds_low}–${est.estimated_seconds_high}s`;
         if (els.estModelLabel) els.estModelLabel.textContent = `${est.model} · ~$${est.estimated_cost_usd}`;
         closeModal("pro-modal");
@@ -1626,8 +1627,8 @@ async function runVisionIndex(force = false, limit = null, silentAuto = false, s
   if (!silentAuto) closeModal("pro-modal");
   const prevSummary = els.aiSummaryText.textContent;
   els.aiSummaryText.textContent = silentAuto
-    ? "AI Vision đang tự nhìn ảnh mới siêu tốc trong nền (store=False)..."
-    : "Đang khởi động AI Vision Lớp 2 tăng tốc song song...";
+    ? "AI Vision đang tự nhìn ảnh mới siêu tốc (lưới 4×4 · store=False)..."
+    : "Đang khởi động AI Vision Lớp 2 siêu tốc...";
   try {
     let finalDone = null;
     let cancelledEvt = null;
@@ -1639,11 +1640,16 @@ async function runVisionIndex(force = false, limit = null, silentAuto = false, s
         if (evt.type === "start") {
           const savedTxt = evt.dedup_saved > 0 ? ` · đã gộp ${evt.dedup_saved} trùng/cặp` : "";
           const wTxt = evt.concurrency > 1 ? ` · ${evt.concurrency} luồng` : "";
-          els.aiSummaryText.textContent = `AI Vision (${evt.model}): đang nhìn ${evt.total_reps} tệp đại diện (${evt.batches} lô${wTxt}${savedTxt})...`;
+          const mTxt = evt.mode === "mosaic" ? " · lưới 4×4" : "";
+          els.aiSummaryText.textContent = `AI Vision (${evt.model}${mTxt}): đang nhìn ${evt.total_reps} tệp đại diện (${evt.batches} lô${wTxt}${savedTxt})...`;
         } else if (evt.type === "progress") {
-          const spd = evt.items_per_sec ? ` · ${evt.items_per_sec} ảnh/giây` : "";
-          const eta = evt.eta_seconds > 0 ? ` · còn ~${evt.eta_seconds}s` : "";
-          els.aiSummaryText.textContent = `AI Vision: ${evt.done}/${evt.total} đại diện (cập nhật ${evt.analyzed_members} tệp${spd}${eta})...`;
+          if (evt.phase === "verify") {
+            els.aiSummaryText.textContent = `AI Vision (Kiểm tra chi tiết ${evt.verify_done}/${evt.verify_total} ảnh khó/tài liệu)...`;
+          } else {
+            const spd = evt.items_per_sec ? ` · ${evt.items_per_sec} ảnh/giây` : "";
+            const eta = evt.eta_seconds > 0 ? ` · còn ~${evt.eta_seconds}s` : "";
+            els.aiSummaryText.textContent = `AI Vision: ${evt.done}/${evt.total} đại diện (cập nhật ${evt.analyzed_members} tệp${spd}${eta})...`;
+          }
         } else if (evt.type === "error") {
           throw new Error(evt.message);
         } else if (evt.type === "cancelled") {
@@ -1674,9 +1680,10 @@ async function runVisionIndex(force = false, limit = null, silentAuto = false, s
       } else {
         const remTxt = rem > 0 ? ` · còn ${rem} ảnh chưa nhìn (bấm "Nhìn tiếp" khi cần)` : "";
         const timeTxt = finalDone.elapsed_s ? ` trong ${finalDone.elapsed_s}s` : "";
+        const verTxt = finalDone.verified_count > 0 ? ` (đã kiểm tra sâu ${finalDone.verified_count} ảnh)` : "";
         if (finalDone.analyzed_count > 0) {
           showToast(
-            `AI Vision đã nhìn xong ${finalDone.analyzed_count} tệp${timeTxt} và lưu cache${remTxt}!`,
+            `AI Vision đã nhìn xong ${finalDone.analyzed_count} tệp${timeTxt}${verTxt} và lưu cache${remTxt}!`,
             "success"
           );
         } else if (!silentAuto) {
@@ -1875,9 +1882,13 @@ async function runAiChatFilter(rawQuery, criteriaOverride = null) {
         (evt) => {
           if (evt.type === "stage") {
             const note = evt.truncated_count > 0 ? ` (giới hạn ${evt.to_inspect} đầu)` : "";
-            els.aiChatReply.textContent = `AI Vision (${evt.model}): đang nhìn ${evt.to_inspect} ảnh${note}...`;
+            els.aiChatReply.textContent = evt.cache_fast_path
+              ? `Trợ lý AI: đang lọc siêu tốc từ cache (${evt.cached_hits} ảnh)${note}...`
+              : `AI Vision (${evt.model}): đang nhìn ${evt.to_inspect} ảnh${note}...`;
           } else if (evt.type === "progress") {
-            els.aiChatReply.textContent = `Đã nhìn ${evt.done}/${evt.total} ảnh · khớp ${evt.matched_so_far} tệp...`;
+            els.aiChatReply.textContent = evt.cache_fast_path
+              ? `Đã lọc cache ${evt.done}/${evt.total} tệp · khớp ${evt.matched_so_far}...`
+              : `Đã nhìn ${evt.done}/${evt.total} ảnh · khớp ${evt.matched_so_far} tệp...`;
           } else if (evt.type === "error") {
             throw new Error(evt.message);
           } else if (evt.type === "result") {
@@ -4185,7 +4196,7 @@ function bindEvents() {
       const nextModel = els.optVisionModel.value;
       const nextMax = Number(els.optVisionMaxCandidates.value || 80);
       const nextAuto = els.optAutoVision ? els.optAutoVision.checked : true;
-      const nextSpeed = els.optVisionSpeed ? els.optVisionSpeed.value : (state.vision.status?.speed_profile || "turbo");
+      const nextSpeed = els.optVisionSpeed ? els.optVisionSpeed.value : (state.vision.status?.speed_profile || "hyper");
       if (
         !state.vision.status ||
         state.vision.status.model !== nextModel ||
