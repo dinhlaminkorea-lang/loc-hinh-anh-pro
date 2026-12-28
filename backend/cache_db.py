@@ -10,13 +10,19 @@ import uuid
 from pathlib import Path
 from typing import Optional
 
+from .app_paths import LEGACY_APP_DATA_DIR, get_persistent_data_dir, migrate_sqlite_if_needed
+
 BASE_DIR = Path(__file__).resolve().parent.parent
-CACHE_DB_PATH = BASE_DIR / ".app_data" / "media_cache.sqlite"
+DEFAULT_CACHE_DB_PATH = get_persistent_data_dir() / "media_cache.sqlite"
+LEGACY_CACHE_DB_PATH = LEGACY_APP_DATA_DIR / "media_cache.sqlite"
+CACHE_DB_PATH = DEFAULT_CACHE_DB_PATH
 _DB_LOCK = threading.Lock()
 
 
 def _connect(db_path: Optional[Path] = None) -> sqlite3.Connection:
     target = Path(db_path or CACHE_DB_PATH)
+    if db_path is None and target == DEFAULT_CACHE_DB_PATH:
+        migrate_sqlite_if_needed(LEGACY_CACHE_DB_PATH, target)
     target.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(target), timeout=15.0)
     conn.execute("PRAGMA journal_mode=WAL;")

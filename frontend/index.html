@@ -764,10 +764,25 @@
           <h4>5. AI Nhìn nội dung ảnh thật (Lớp 2 · Gemini Vision) <span id="vision-status-badge" class="vision-status-badge warn">Chưa gắn key</span></h4>
           <p class="vision-privacy-note">Chỉ gửi thumbnail nhỏ ≤384px với <code>store=False</code> (không lưu ảnh gốc lên máy chủ). Cặp RAW+JPG / Live Photo chỉ gửi 1 ảnh để tiết kiệm chi phí.</p>
           <div class="vision-key-row">
-            <input id="opt-vision-api-key" class="picker-path-input mono" type="password" placeholder="Dán Gemini API Key từ Google AI Studio — lưu cục bộ trên máy" autocomplete="off" />
+            <input
+              id="opt-vision-api-key"
+              name="lhap_gemini_token_v4"
+              class="picker-path-input mono secret-input-masked"
+              type="text"
+              placeholder="Dán Gemini API Key từ Google AI Studio — lưu vĩnh viễn trên máy"
+              autocomplete="off"
+              autocorrect="off"
+              autocapitalize="off"
+              spellcheck="false"
+              data-lpignore="true"
+              data-1p-ignore="true"
+              data-form-type="other"
+            />
+            <button id="btn-vision-toggle-key" class="subtle-action-btn compact-key-btn" type="button" title="Hiện hoặc ẩn khóa đang nhập">Hiện</button>
             <button id="btn-vision-save-key" class="primary-solid-btn" type="button">Lưu key</button>
             <button id="btn-vision-clear-key" class="subtle-action-btn" type="button">Xóa key</button>
           </div>
+          <p id="vision-storage-note" class="vision-storage-note mono">Lưu vĩnh viễn ngoài thư mục app (không mất khi cập nhật hoặc tải lại).</p>
           <div class="pro-inline-grid">
             <div class="pro-field-row">
               <label for="opt-vision-model">Model Gemini Vision:</label>
@@ -790,6 +805,7 @@
           <div class="vision-actions-row">
             <span id="vision-cache-text" class="vision-cache-text mono">Cache AI: 0 ảnh</span>
             <div class="vision-actions-btns">
+              <button id="btn-vision-test-key" class="subtle-action-btn" type="button">Kiểm tra key</button>
               <button id="btn-vision-index-modal" class="subtle-action-btn" type="button">Quét nhìn thư mục hiện tại</button>
               <button id="btn-vision-clear-cache" class="subtle-action-btn" type="button">Xóa cache AI</button>
             </div>

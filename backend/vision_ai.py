@@ -24,6 +24,7 @@ from typing import Callable, Iterator, Optional
 
 from PIL import Image
 
+from .app_paths import LEGACY_APP_DATA_DIR, get_persistent_data_dir, migrate_json_if_needed
 from .cache_db import clear_vision_cache, count_vision_rows, put_vision_batch
 from .learning_memory import apply_learned_memory_to_items, build_few_shot_memory_prompt
 from .models import (
@@ -52,8 +53,11 @@ from .scanner import (
 )
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-APP_DATA_DIR = BASE_DIR / ".app_data"
-VISION_CONFIG_FILE = APP_DATA_DIR / "vision_config.json"
+DEFAULT_APP_DATA_DIR = get_persistent_data_dir()
+DEFAULT_VISION_CONFIG_FILE = DEFAULT_APP_DATA_DIR / "vision_config.json"
+LEGACY_VISION_CONFIG_FILE = LEGACY_APP_DATA_DIR / "vision_config.json"
+APP_DATA_DIR = DEFAULT_APP_DATA_DIR
+VISION_CONFIG_FILE = DEFAULT_VISION_CONFIG_FILE
 
 DEFAULT_VISION_MODEL = "gemini-3.5-flash-lite"
 ALLOWED_VISION_MODELS = (
@@ -141,7 +145,30 @@ def sdk_available() -> bool:
         return False
 
 
+def _clean_api_key(raw: str) -> str:
+    return (raw or "").strip().strip('"\'`').strip()
+
+
+def _write_json_atomic(path: Path, payload: dict, chmod_secret: bool = False) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+    if chmod_secret:
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+
+
 def load_vision_config() -> dict:
+    if VISION_CONFIG_FILE == DEFAULT_VISION_CONFIG_FILE:
+        migrate_json_if_needed(
+            LEGACY_VISION_CONFIG_FILE,
+            VISION_CONFIG_FILE,
+            prefer_non_empty_key="api_key",
+            chmod_secret=True,
+        )
     cfg = {
         "api_key": "",
         "model": DEFAULT_VISION_MODEL,
@@ -154,7 +181,7 @@ def load_vision_config() -> dict:
         try:
             raw = json.loads(VISION_CONFIG_FILE.read_text(encoding="utf-8"))
             if isinstance(raw, dict):
-                cfg["api_key"] = str(raw.get("api_key") or "").strip()
+                cfg["api_key"] = _clean_api_key(str(raw.get("api_key") or ""))
                 m = str(raw.get("model") or DEFAULT_VISION_MODEL).strip()
                 cfg["model"] = m if m in ALLOWED_VISION_MODELS else DEFAULT_VISION_MODEL
                 bs = int(raw.get("batch_size") or DEFAULT_BATCH_SIZE)
@@ -182,8 +209,15 @@ def save_vision_config(
     cfg = load_vision_config()
     if clear_key:
         cfg["api_key"] = ""
-    elif api_key is not None and api_key.strip():
-        cfg["api_key"] = api_key.strip()
+    elif api_key is not None:
+        clean_key = _clean_api_key(api_key)
+        if clean_key:
+            if len(clean_key) < 20 or any(ch.isspace() for ch in clean_key):
+                raise ValueError(
+                    "Gemini API Key chưa đúng định dạng (quá ngắn hoặc chứa khoảng trắng). "
+                    "Hãy copy đầy đủ khóa từ Google AI Studio."
+                )
+            cfg["api_key"] = clean_key
     if model is not None:
         m = model.strip()
         if m not in ALLOWED_VISION_MODELS:
@@ -198,24 +232,30 @@ def save_vision_config(
     if auto_vision_limit is not None:
         cfg["auto_vision_limit"] = max(10, min(200, int(auto_vision_limit)))
 
-    APP_DATA_DIR.mkdir(parents=True, exist_ok=True)
-    VISION_CONFIG_FILE.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
-    try:
-        os.chmod(VISION_CONFIG_FILE, 0o600)
-    except OSError:
-        pass
+    _write_json_atomic(VISION_CONFIG_FILE, cfg, chmod_secret=True)
+
+    # Ensure a cleared key never resurrects from legacy repo-local .app_data/vision_config.json
+    if clear_key and VISION_CONFIG_FILE == DEFAULT_VISION_CONFIG_FILE and LEGACY_VISION_CONFIG_FILE.exists():
+        try:
+            leg_raw = json.loads(LEGACY_VISION_CONFIG_FILE.read_text(encoding="utf-8"))
+            if isinstance(leg_raw, dict) and leg_raw.get("api_key"):
+                leg_raw["api_key"] = ""
+                _write_json_atomic(LEGACY_VISION_CONFIG_FILE, leg_raw, chmod_secret=True)
+        except Exception:
+            pass
+
     return get_vision_status()
 
 
 def resolve_api_key() -> tuple[str, str]:
-    """Return (api_key, source) where source is 'env', 'config', or ''."""
-    for env_name in ("GEMINI_VISION_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"):
-        val = (os.environ.get(env_name) or "").strip()
-        if val:
-            return val, "env"
+    """Return (api_key, source): saved UI config takes precedence over OS env vars."""
     cfg_key = load_vision_config().get("api_key") or ""
     if cfg_key:
         return cfg_key, "config"
+    for env_name in ("GEMINI_VISION_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"):
+        val = _clean_api_key(os.environ.get(env_name) or "")
+        if val:
+            return val, "env"
     return "", ""
 
 
@@ -235,8 +275,10 @@ def get_vision_status() -> dict:
         "sdk_installed": sdk_available(),
         "configured": bool(key) and sdk_available(),
         "has_key": bool(key),
+        "has_saved_config_key": bool(cfg.get("api_key")),
         "key_source": source,
         "key_masked": mask_api_key(key),
+        "config_path": str(VISION_CONFIG_FILE),
         "model": cfg["model"],
         "allowed_models": list(ALLOWED_VISION_MODELS),
         "batch_size": cfg["batch_size"],
@@ -245,6 +287,54 @@ def get_vision_status() -> dict:
         "auto_vision_limit": cfg["auto_vision_limit"],
         "cache_rows": count_vision_rows(),
     }
+
+
+def test_vision_connection(
+    model_override: Optional[str] = None,
+    client_factory: Optional[Callable[[str], object]] = None,
+) -> dict:
+    """Send a minimal Interactions ping to verify the configured Gemini API key really works."""
+    cfg = load_vision_config()
+    model = model_override if (model_override in ALLOWED_VISION_MODELS) else cfg["model"]
+    key, source = resolve_api_key()
+    if client_factory is None:
+        if not sdk_available():
+            return {
+                "ok": False,
+                "model": model,
+                "message": "Chưa cài thư viện google-genai>=3.8.0.",
+            }
+        if not key:
+            return {
+                "ok": False,
+                "model": model,
+                "message": "Chưa có Gemini API Key. Hãy dán khóa vào ô rồi bấm Lưu key.",
+            }
+        client = _create_genai_client(key)
+    else:
+        client = client_factory(key)
+
+    try:
+        client.interactions.create(
+            model=model,
+            store=False,
+            input="Reply OK",
+        )
+        return {
+            "ok": True,
+            "model": model,
+            "key_masked": mask_api_key(key),
+            "key_source": source,
+            "message": f"Kết nối Gemini ({model}) thành công!",
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "model": model,
+            "key_masked": mask_api_key(key),
+            "key_source": source,
+            "message": _sanitize_error_message(exc, key),
+        }
 
 
 def clear_vision_cache_all() -> dict:

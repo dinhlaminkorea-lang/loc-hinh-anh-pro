@@ -9,17 +9,23 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
+from .app_paths import LEGACY_APP_DATA_DIR, get_persistent_data_dir, migrate_json_if_needed
 from .models import UserRule
 
-APP_DATA_DIR = Path(__file__).resolve().parent.parent / ".app_data"
-RULES_FILE = APP_DATA_DIR / "user_rules.json"
+DEFAULT_APP_DATA_DIR = get_persistent_data_dir()
+DEFAULT_RULES_FILE = DEFAULT_APP_DATA_DIR / "user_rules.json"
+LEGACY_RULES_FILE = LEGACY_APP_DATA_DIR / "user_rules.json"
+APP_DATA_DIR = DEFAULT_APP_DATA_DIR
+RULES_FILE = DEFAULT_RULES_FILE
 
 
 def _ensure_dir() -> None:
-    APP_DATA_DIR.mkdir(parents=True, exist_ok=True)
+    RULES_FILE.parent.mkdir(parents=True, exist_ok=True)
 
 
 def load_rules() -> list[UserRule]:
+    if RULES_FILE == DEFAULT_RULES_FILE:
+        migrate_json_if_needed(LEGACY_RULES_FILE, RULES_FILE)
     _ensure_dir()
     if not RULES_FILE.exists():
         return []

@@ -122,6 +122,10 @@ const API = {
     });
   },
 
+  testVisionConnection() {
+    return this.request("/api/vision/test", { method: "POST" });
+  },
+
   clearVisionCache() {
     return this.request("/api/vision/cache/clear", { method: "POST" });
   },

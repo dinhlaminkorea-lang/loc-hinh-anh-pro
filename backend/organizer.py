@@ -24,10 +24,14 @@ from .models import (
     ScanResult,
     VerificationReport,
 )
+from .app_paths import LEGACY_APP_DATA_DIR, get_persistent_data_dir, migrate_json_if_needed
 from .scanner import FILE_INDEX, is_safe_workspace_path
 
-APP_DATA_DIR = Path(__file__).resolve().parent.parent / ".app_data"
-HISTORY_FILE = APP_DATA_DIR / "history.json"
+DEFAULT_APP_DATA_DIR = get_persistent_data_dir()
+DEFAULT_HISTORY_FILE = DEFAULT_APP_DATA_DIR / "history.json"
+LEGACY_HISTORY_FILE = LEGACY_APP_DATA_DIR / "history.json"
+APP_DATA_DIR = DEFAULT_APP_DATA_DIR
+HISTORY_FILE = DEFAULT_HISTORY_FILE
 
 INVALID_FOLDER_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 CHUNK_SIZE = 65536
@@ -35,7 +39,7 @@ FULL_HASH_LIMIT = 262144
 
 
 def _ensure_app_data() -> None:
-    APP_DATA_DIR.mkdir(parents=True, exist_ok=True)
+    HISTORY_FILE.parent.mkdir(parents=True, exist_ok=True)
 
 
 def sanitize_folder_name(raw_name: str) -> str:
@@ -160,6 +164,8 @@ def _index_existing_fingerprints(target_root: Path) -> dict[tuple[int, str], Pat
 
 
 def load_history() -> list[HistoryEntry]:
+    if HISTORY_FILE == DEFAULT_HISTORY_FILE:
+        migrate_json_if_needed(LEGACY_HISTORY_FILE, HISTORY_FILE)
     _ensure_app_data()
     if not HISTORY_FILE.exists():
         return []

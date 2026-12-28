@@ -34,9 +34,14 @@ from backend.scanner import (
 class TestLocHinhAnhProV30(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        cache_db.clear_cache()
         ensure_demo_media(force_reset=True)
-        cls.demo_scan = scan_directory(str(DEMO_MEDIA_DIR), recursive=False)
+        with tempfile.TemporaryDirectory() as tmp:
+            orig_cache_db = cache_db.CACHE_DB_PATH
+            cache_db.CACHE_DB_PATH = Path(tmp) / "setup_demo_cache.sqlite"
+            try:
+                cls.demo_scan = scan_directory(str(DEMO_MEDIA_DIR), recursive=False)
+            finally:
+                cache_db.CACHE_DB_PATH = orig_cache_db
 
     def test_reverse_geocoder(self) -> None:
         cases = [
@@ -1005,6 +1010,89 @@ class TestLocHinhAnhProV30(unittest.TestCase):
                 cache_db.CACHE_DB_PATH = orig_cache_db
                 vision_ai.APP_DATA_DIR = orig_dir
                 vision_ai.VISION_CONFIG_FILE = orig_file
+
+    def test_v401_persistent_config_migration_precedence_and_validation(self) -> None:
+        from types import SimpleNamespace
+        from backend import app_paths, cache_db, learning_memory, vision_ai
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tp = Path(tmp)
+            orig_dir = vision_ai.APP_DATA_DIR
+            orig_file = vision_ai.VISION_CONFIG_FILE
+            orig_v = os.environ.pop("GEMINI_VISION_KEY", None)
+            orig_g = os.environ.pop("GEMINI_API_KEY", None)
+            orig_gg = os.environ.pop("GOOGLE_API_KEY", None)
+            vision_ai.APP_DATA_DIR = tp / "persist"
+            vision_ai.VISION_CONFIG_FILE = vision_ai.APP_DATA_DIR / "vision_config.json"
+            try:
+                # 1. Short / whitespace key rejected
+                with self.assertRaises(ValueError):
+                    vision_ai.save_vision_config(api_key="1234567890")
+                with self.assertRaises(ValueError):
+                    vision_ai.save_vision_config(api_key="AIzaHasSpace InKey1234567890")
+
+                # 2. UI-saved config key overrides stale env var; clearing falls back to env
+                os.environ["GEMINI_API_KEY"] = "AIzaStaleEnvPlaceholderKey999999"
+                saved_key = "AIzaValidSavedConfigKey1234567890"
+                st_saved = vision_ai.save_vision_config(api_key=f'  "{saved_key}"  ')
+                self.assertTrue(st_saved["configured"])
+                self.assertTrue(st_saved["has_saved_config_key"])
+                self.assertEqual(st_saved["key_source"], "config")
+                self.assertEqual(st_saved["key_masked"], "AIza••••7890")
+                self.assertEqual(st_saved["config_path"], str(vision_ai.VISION_CONFIG_FILE))
+                resolved_k, resolved_src = vision_ai.resolve_api_key()
+                self.assertEqual(resolved_k, saved_key)
+                self.assertEqual(resolved_src, "config")
+
+                st_cleared = vision_ai.save_vision_config(clear_key=True)
+                self.assertFalse(st_cleared["has_saved_config_key"])
+                self.assertEqual(st_cleared["key_source"], "env")
+
+                # 3. migrate_json_if_needed migrates missing key even when target JSON exists with empty api_key
+                leg_json = tp / "legacy_vision_config.json"
+                tgt_json = tp / "target_vision_config.json"
+                leg_json.write_text(json.dumps({"api_key": saved_key, "model": "gemini-helium"}), encoding="utf-8")
+                tgt_json.write_text(json.dumps({"api_key": "", "model": "gemini-3.5-flash-lite"}), encoding="utf-8")
+                migrated = app_paths.migrate_json_if_needed(leg_json, tgt_json, prefer_non_empty_key="api_key", chmod_secret=True)
+                self.assertTrue(migrated)
+                tgt_data = json.loads(tgt_json.read_text(encoding="utf-8"))
+                self.assertEqual(tgt_data["api_key"], saved_key)
+                self.assertEqual(tgt_data["model"], "gemini-3.5-flash-lite")
+
+                # 4. migrate_sqlite_if_needed backs up WAL SQLite DB with vision_cache & learning_memory intact
+                leg_db = tp / "legacy_media.sqlite"
+                tgt_db = tp / "persistent_media.sqlite"
+                cache_db.put_vision_batch(
+                    [{"cache_key": "k_mig", "dhash": "1111222233334444", "model": "gemini-3.5-flash-lite", "category": "Tài liệu & Hóa đơn", "confidence": 0.96, "caption_vi": "Phiếu lương mẫu", "tags_vi": ["phiếu lương"], "ocr_text": "LUONG"}],
+                    db_path=leg_db,
+                )
+                cache_db.upsert_learning_entry(
+                    {"dhash": "1111222233334444", "target_folder": "Giấy tờ lương", "target_category": "Tài liệu & Hóa đơn", "caption_vi": "Phiếu lương mẫu", "tags_vi": ["phiếu lương"]},
+                    db_path=leg_db,
+                )
+                self.assertTrue(app_paths.migrate_sqlite_if_needed(leg_db, tgt_db))
+                self.assertEqual(cache_db.count_vision_rows(db_path=tgt_db), 1)
+                self.assertEqual(learning_memory.count_learning_entries(db_path=tgt_db), 1)
+
+                # 5. test_vision_connection works cleanly with fake client
+                vision_ai.save_vision_config(api_key=saved_key)
+                ping = vision_ai.test_vision_connection(
+                    client_factory=lambda _k: SimpleNamespace(
+                        interactions=SimpleNamespace(create=lambda **kw: SimpleNamespace(output_text="OK"))
+                    )
+                )
+                self.assertTrue(ping["ok"])
+                self.assertEqual(ping["key_source"], "config")
+                self.assertEqual(ping["key_masked"], "AIza••••7890")
+            finally:
+                vision_ai.APP_DATA_DIR = orig_dir
+                vision_ai.VISION_CONFIG_FILE = orig_file
+                if orig_v is not None:
+                    os.environ["GEMINI_VISION_KEY"] = orig_v
+                if orig_g is not None:
+                    os.environ["GEMINI_API_KEY"] = orig_g
+                if orig_gg is not None:
+                    os.environ["GOOGLE_API_KEY"] = orig_gg
 
 
 if __name__ == "__main__":

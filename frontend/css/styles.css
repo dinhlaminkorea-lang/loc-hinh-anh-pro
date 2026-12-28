@@ -4263,3 +4263,37 @@ button {
   color: #f4f4f5;
 }
 
+/* v4.0.1 Permanent API key input & storage path UX */
+.secret-input-masked {
+  -webkit-text-security: disc;
+  text-security: disc;
+}
+
+.compact-key-btn {
+  padding: 7px 10px;
+  font-size: 12px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.vision-key-row .primary-solid-btn,
+.vision-key-row .subtle-action-btn {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.vision-storage-note {
+  margin: -4px 0 10px;
+  font-size: 10.5px;
+  color: var(--ink-muted);
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-theme="dark"] .vision-storage-note {
+  color: #a1a1aa;
+}
+
+

@@ -324,6 +324,9 @@ const els = {
   optVisionApiKey: document.getElementById("opt-vision-api-key"),
   btnVisionSaveKey: document.getElementById("btn-vision-save-key"),
   btnVisionClearKey: document.getElementById("btn-vision-clear-key"),
+  btnVisionToggleKey: document.getElementById("btn-vision-toggle-key"),
+  btnVisionTestKey: document.getElementById("btn-vision-test-key"),
+  visionStorageNote: document.getElementById("vision-storage-note"),
   optVisionModel: document.getElementById("opt-vision-model"),
   optVisionMaxCandidates: document.getElementById("opt-vision-max-candidates"),
   visionCacheText: document.getElementById("vision-cache-text"),
@@ -896,9 +899,11 @@ function syncVisionModeUI() {
 
   if (els.visionStatusBadge) {
     if (configured) {
-      const srcLbl = status.key_source === "env" ? "biến môi trường" : status.key_masked || "cục bộ";
+      const isCfg = status.key_source === "config";
       els.visionStatusBadge.className = "vision-status-badge ok";
-      els.visionStatusBadge.textContent = `Đã sẵn sàng (${srcLbl})`;
+      els.visionStatusBadge.textContent = isCfg
+        ? `Đã lưu vĩnh viễn (${status.key_masked})`
+        : `Đã sẵn sàng (${status.key_masked} · env)`;
     } else if (status && !status.sdk_installed) {
       els.visionStatusBadge.className = "vision-status-badge warn";
       els.visionStatusBadge.textContent = "Thiếu google-genai";
@@ -906,6 +911,18 @@ function syncVisionModeUI() {
       els.visionStatusBadge.className = "vision-status-badge warn";
       els.visionStatusBadge.textContent = "Chưa gắn key";
     }
+  }
+  if (els.optVisionApiKey) {
+    els.optVisionApiKey.placeholder = configured
+      ? `Đã lưu ${status.key_masked} — chỉ dán vào đây nếu muốn đổi key mới`
+      : "Dán Gemini API Key từ Google AI Studio — lưu vĩnh viễn trên máy";
+  }
+  if (els.visionStorageNote) {
+    const cfgPath = status?.config_path || "";
+    els.visionStorageNote.textContent = cfgPath
+      ? `Lưu vĩnh viễn tại: ${cfgPath} (không mất khi cập nhật hoặc tải lại app)`
+      : "Lưu vĩnh viễn ngoài thư mục app (không mất khi cập nhật hoặc tải lại app).";
+    els.visionStorageNote.title = els.visionStorageNote.textContent;
   }
   if (els.visionCacheText) {
     els.visionCacheText.textContent = `Cache AI: ${status?.cache_rows || 0} ảnh đã nhớ`;
@@ -923,7 +940,82 @@ function syncVisionModeUI() {
     els.optAutoVision.checked = status.auto_vision_on_scan !== false;
   }
   if (els.btnVisionClearKey) {
-    els.btnVisionClearKey.disabled = !status?.has_key || status?.key_source === "env";
+    els.btnVisionClearKey.disabled = !status?.has_saved_config_key;
+  }
+  if (els.btnVisionTestKey) {
+    els.btnVisionTestKey.disabled = !configured;
+  }
+}
+
+async function saveVisionApiKeyFromInput({ runTest = true } = {}) {
+  const raw = els.optVisionApiKey?.value || "";
+  const apiKey = raw.trim().replace(/^["'`]+|["'`]+$/g, "").trim();
+  if (!apiKey) {
+    showToast("Hãy dán Gemini API Key từ Google AI Studio trước khi lưu.", "warning");
+    els.optVisionApiKey?.focus();
+    return false;
+  }
+  if (apiKey.length < 20 || /\s/.test(apiKey)) {
+    showToast("Key quá ngắn hoặc chứa khoảng trắng. Hãy copy đầy đủ khóa từ Google AI Studio.", "warning");
+    els.optVisionApiKey?.focus();
+    return false;
+  }
+  if (els.btnVisionSaveKey) els.btnVisionSaveKey.disabled = true;
+  try {
+    const st = await API.saveVisionConfig({
+      api_key: apiKey,
+      model: els.optVisionModel?.value || null,
+      max_candidates: Number(els.optVisionMaxCandidates?.value || 80),
+      auto_vision_on_scan: els.optAutoVision ? els.optAutoVision.checked : true,
+    });
+    state.vision.status = st;
+    state.vision.enabled = Boolean(st.configured);
+    sessionStorage.setItem("lhap_vision_off", "0");
+    if (els.optVisionApiKey) {
+      els.optVisionApiKey.value = "";
+      els.optVisionApiKey.classList.add("secret-input-masked");
+    }
+    if (els.btnVisionToggleKey) els.btnVisionToggleKey.textContent = "Hiện";
+    syncVisionModeUI();
+
+    let pingOk = true;
+    if (runTest) {
+      showToast(`Đã lưu vĩnh viễn (${st.key_masked}) — đang kiểm tra kết nối Gemini...`, "default");
+      try {
+        const ping = await API.testVisionConnection();
+        pingOk = Boolean(ping?.ok);
+        if (pingOk) {
+          showToast(`Đã lưu vĩnh viễn (${st.key_masked}) & kết nối Gemini thành công!`, "success");
+        } else {
+          showToast(
+            `Đã lưu key (${st.key_masked}) nhưng kiểm tra lỗi: ${ping?.message || "Không kết nối được."}`,
+            "warning"
+          );
+        }
+      } catch (err) {
+        pingOk = false;
+        showToast(`Đã lưu key (${st.key_masked}) nhưng kiểm tra lỗi: ${err.message}`, "warning");
+      }
+    } else {
+      showToast(`Đã lưu vĩnh viễn Gemini API Key (${st.key_masked})!`, "success");
+    }
+
+    if (
+      pingOk &&
+      state.scan &&
+      st.auto_vision_on_scan !== false &&
+      (state.scan.summary?.vision_analyzed_count || 0) < (state.scan.summary?.total_files || 0) &&
+      !state.vision.busy
+    ) {
+      const limit = Number(st.auto_vision_limit || 40);
+      window.setTimeout(() => runVisionIndex(false, limit, true), 150);
+    }
+    return true;
+  } catch (err) {
+    showToast(err.message || "Không thể lưu API Key.", "error");
+    return false;
+  } finally {
+    if (els.btnVisionSaveKey) els.btnVisionSaveKey.disabled = false;
   }
 }
 
@@ -2611,6 +2703,13 @@ async function openProModal(focusVision = false) {
     els.optRenameCustom.hidden = false;
   }
   updateRenamePreview();
+  if (els.optVisionApiKey) {
+    els.optVisionApiKey.value = "";
+    els.optVisionApiKey.classList.add("secret-input-masked");
+  }
+  if (els.btnVisionToggleKey) {
+    els.btnVisionToggleKey.textContent = "Hiện";
+  }
   await Promise.all([renderRulesList(), refreshCacheStats(), refreshVisionStatus(), refreshLearningMemory()]);
   els.proModal.hidden = false;
   const bodyEl = els.proModal.querySelector(".pro-modal-body");
@@ -3267,6 +3366,10 @@ function bindEvents() {
     }
   });
   els.btnProApply.addEventListener("click", async () => {
+    if ((els.optVisionApiKey?.value || "").trim()) {
+      const savedOk = await saveVisionApiKeyFromInput({ runTest: true });
+      if (!savedOk) return;
+    }
     const preset = els.optRenamePreset.value;
     const tpl = preset === "custom" ? els.optRenameCustom.value.trim() : preset;
     const sensChanged = els.optDupSensitivity.value !== state.proOptions.dupSensitivity;
@@ -3480,28 +3583,42 @@ function bindEvents() {
   }
 
   if (els.btnVisionSaveKey) {
-    els.btnVisionSaveKey.addEventListener("click", async () => {
-      const apiKey = (els.optVisionApiKey?.value || "").trim();
-      if (!apiKey) {
-        showToast("Hãy dán Gemini API Key từ Google AI Studio trước khi lưu.", "warning");
-        els.optVisionApiKey?.focus();
-        return;
+    els.btnVisionSaveKey.addEventListener("click", () => saveVisionApiKeyFromInput({ runTest: true }));
+  }
+
+  if (els.optVisionApiKey) {
+    els.optVisionApiKey.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        saveVisionApiKeyFromInput({ runTest: true });
       }
+    });
+  }
+
+  if (els.btnVisionToggleKey && els.optVisionApiKey) {
+    els.btnVisionToggleKey.addEventListener("click", () => {
+      const masked = els.optVisionApiKey.classList.toggle("secret-input-masked");
+      els.btnVisionToggleKey.textContent = masked ? "Hiện" : "Ẩn";
+    });
+  }
+
+  if (els.btnVisionTestKey) {
+    els.btnVisionTestKey.addEventListener("click", async () => {
+      els.btnVisionTestKey.disabled = true;
+      const origTxt = els.btnVisionTestKey.textContent;
+      els.btnVisionTestKey.textContent = "Đang thử...";
       try {
-        const st = await API.saveVisionConfig({
-          api_key: apiKey,
-          model: els.optVisionModel?.value || null,
-          max_candidates: Number(els.optVisionMaxCandidates?.value || 80),
-          auto_vision_on_scan: els.optAutoVision ? els.optAutoVision.checked : true,
-        });
-        state.vision.status = st;
-        state.vision.enabled = Boolean(st.configured);
-        sessionStorage.setItem("lhap_vision_off", "0");
-        els.optVisionApiKey.value = "";
-        syncVisionModeUI();
-        showToast(`Đã lưu Gemini API Key (${st.key_masked}) & bật AI Lớp 2!`, "success");
+        const res = await API.testVisionConnection();
+        if (res?.ok) {
+          showToast(`${res.message} (${res.key_masked})`, "success");
+        } else {
+          showToast(res?.message || "Kiểm tra key thất bại.", "warning");
+        }
       } catch (err) {
-        showToast(err.message || "Không thể lưu API Key.", "error");
+        showToast(err.message || "Không kiểm tra được key.", "error");
+      } finally {
+        els.btnVisionTestKey.textContent = origTxt;
+        syncVisionModeUI();
       }
     });
   }
@@ -3511,10 +3628,14 @@ function bindEvents() {
       try {
         const st = await API.saveVisionConfig({ clear_key: true });
         state.vision.status = st;
-        state.vision.enabled = false;
-        sessionStorage.setItem("lhap_vision_off", "1");
+        state.vision.enabled = Boolean(st.configured);
+        sessionStorage.setItem("lhap_vision_off", st.configured ? "0" : "1");
         syncVisionModeUI();
-        showToast("Đã xóa Gemini API Key khỏi máy.");
+        showToast(
+          st.configured
+            ? `Đã xóa key lưu trên máy (đang dùng biến môi trường ${st.key_masked}).`
+            : "Đã xóa Gemini API Key khỏi máy."
+        );
       } catch (err) {
         showToast(err.message || "Không thể xóa API Key.", "error");
       }

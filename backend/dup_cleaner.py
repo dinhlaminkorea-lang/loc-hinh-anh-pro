@@ -12,21 +12,27 @@ from pathlib import Path
 from typing import Optional
 
 from .models import ScanResult
+from .app_paths import LEGACY_APP_DATA_DIR, get_persistent_data_dir, migrate_json_if_needed
 from .organizer import _cleanup_empty_parents, resolve_non_colliding_path
 from .quality_dedup import detect_duplicates_and_bursts
 from .scanner import FILE_INDEX, is_safe_workspace_path
 
 TRASH_FOLDER_NAME = "_Trash_TrungLap"
-APP_DATA_DIR = Path(__file__).resolve().parent.parent / ".app_data"
-TRASH_HISTORY_FILE = APP_DATA_DIR / "trash_history.json"
+DEFAULT_APP_DATA_DIR = get_persistent_data_dir()
+DEFAULT_TRASH_HISTORY_FILE = DEFAULT_APP_DATA_DIR / "trash_history.json"
+LEGACY_TRASH_HISTORY_FILE = LEGACY_APP_DATA_DIR / "trash_history.json"
+APP_DATA_DIR = DEFAULT_APP_DATA_DIR
+TRASH_HISTORY_FILE = DEFAULT_TRASH_HISTORY_FILE
 MAX_TRASH_BATCHES = 40
 
 
 def _ensure_app_data() -> None:
-    APP_DATA_DIR.mkdir(parents=True, exist_ok=True)
+    TRASH_HISTORY_FILE.parent.mkdir(parents=True, exist_ok=True)
 
 
 def _load_trash_history() -> list[dict]:
+    if TRASH_HISTORY_FILE == DEFAULT_TRASH_HISTORY_FILE:
+        migrate_json_if_needed(LEGACY_TRASH_HISTORY_FILE, TRASH_HISTORY_FILE)
     if not TRASH_HISTORY_FILE.exists():
         return []
     try:

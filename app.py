@@ -56,6 +56,7 @@ from backend.vision_ai import (
     index_scan_vision_stream,
     run_vision_chat_filter_stream,
     save_vision_config,
+    test_vision_connection,
 )
 from backend.organizer import (
     load_history,
@@ -358,6 +359,11 @@ def api_vision_config(req: VisionConfigRequest) -> dict:
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/vision/test")
+def api_vision_test() -> dict:
+    return test_vision_connection()
 
 
 @app.post("/api/vision/cache/clear")
