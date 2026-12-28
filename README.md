@@ -6,7 +6,7 @@ Phần mềm phân loại hình ảnh và video thông minh chạy trực tiếp
 
 1. **Hyper-Speed AI Vision — Nhanh gấp 10×–30× & Rẻ gấp 4× (v4.4)**
    - **Model mặc định `gemini-3.1-flash-lite`**: phản hồi nhanh gấp ~10×–21× so với `gemini-3.5-flash-lite` trên cùng bộ ảnh; tự nâng cấp cấu hình cũ chưa khóa model.
-   - **Ghép lưới Contact-Sheet 4×4 (16 ảnh / 1 tấm) + JSON mã số gọn**: giảm **4× token ảnh** (`1,089` tokens thay vì `4,480`), chạy song song **6 luồng × 16 ảnh = 96 ảnh cùng lúc** (tự hạ luồng khi chạm HTTP 429).
+   - **Ghép lưới Contact-Sheet 4×4 (16 ảnh / 1 tấm) + JSON mã số gọn**: giảm **4× token ảnh** (`1,089` tokens thay vì `4,480`), chạy song song **4 luồng × 16 ảnh = 64 ảnh cùng lúc** (tự hạ luồng khi chạm HTTP 429, client riêng từng luồng, timeout cứng `15s` + retry không treo).
    - **Tự kiểm tra 2 vòng (Auto-Verify)**: ảnh độ tin cậy `< 0.78`, bị sót, hoặc *Tài liệu & Hóa đơn* cần đọc chữ nhỏ (OCR) tự được quét lại riêng từng ảnh đơn để giữ độ chính xác tối đa.
    - **Thumbnail video siêu tốc & Chat AI ưu tiên cache**: không mở lại video gốc nhiều GB ở chế độ Siêu tốc (chỉ tua 3 khung ở chế độ *Chuyên sâu*); trợ lý chat AI lọc trực tiếp trên `caption + tags + OCR` trong SQLite cache trước khi gửi ảnh.
    - **Dự toán trước khi quét lớn (>96 tệp) + Nút Dừng / Chạy nối tiếp + ETA**: dừng bất kỳ lúc nào không mất phần đã đọc; hiển thị tốc độ (`ảnh/giây`) và thời gian còn lại theo thời gian thực.

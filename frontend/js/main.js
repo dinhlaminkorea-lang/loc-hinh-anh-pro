@@ -658,7 +658,7 @@ async function checkAppUpdates(force = false) {
       els.optAutoUpdateCheck.checked = info.enabled;
     }
     if (els.updateStatusText) {
-      els.updateStatusText.textContent = info.message || `Phiên bản hiện tại: v${info.current_version || "4.4.0"}`;
+      els.updateStatusText.textContent = info.message || `Phiên bản hiện tại: v${info.current_version || "4.4.1"}`;
     }
     if (els.btnUpdatePill) {
       if (info.update_available && info.latest_version) {

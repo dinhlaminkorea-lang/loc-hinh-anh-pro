@@ -80,13 +80,13 @@ CANONICAL_CATEGORIES = [
 SPEED_PROFILES: dict[str, dict] = {
     "hyper": {
         "batch_size": 16,
-        "concurrency": 6,
+        "concurrency": 4,
         "use_mosaic": True,
         "mosaic_cols": 4,
         "mosaic_cell": 256,
         "auto_verify_low_conf": True,
         "fast_video_thumb": True,
-        "label": "Siêu tốc Lưới 4×4 (6 luồng × 16 ảnh · Nhanh & Rẻ gấp 4×)",
+        "label": "Siêu tốc Lưới 4×4 (4 luồng × 16 ảnh · Nhanh & Rẻ gấp 4×)",
     },
     "turbo": {
         "batch_size": 12,
@@ -117,7 +117,7 @@ SPEED_PROFILES: dict[str, dict] = {
 }
 DEFAULT_SPEED_PROFILE = "hyper"
 DEFAULT_BATCH_SIZE = 16
-DEFAULT_CONCURRENCY = 6
+DEFAULT_CONCURRENCY = 4
 DEFAULT_AUTO_VISION_LIMIT = 96
 DEFAULT_MAX_CANDIDATES = 80
 MOSAIC_MIN_BATCH = 4
@@ -604,15 +604,75 @@ def _sanitize_error_message(exc: Exception, api_key: str) -> str:
     if "api_key_invalid" in low or "invalid api key" in low or "401" in low or "403" in low:
         return "Gemini API Key không hợp lệ hoặc không có quyền truy cập model này. Kiểm tra lại khóa trong Tùy chọn Pro → AI Nhìn ảnh."
     if "quota" in low or "429" in low or "rate" in low:
-        return "Đã chạm giới hạn tốc độ/quota Gemini API. Chờ vài giây rồi thử lại hoặc đổi sang model gemini-3.1-flash-lite."
+        return "Đã chạm giới hạn tốc độ/quota Gemini API. Chờ vài giây rồi bấm 'Nhìn tiếp' hoặc chuyển sang chế độ 'Tiết kiệm Free Tier (1 luồng × lưới 16 ảnh)'."
     if len(msg) > 260:
         msg = msg[:260] + "…"
     return f"Lỗi Gemini Vision: {msg}"
 
 
-def _create_genai_client(api_key: str):
+def _create_genai_client(api_key: str, timeout_ms: int = 17_000):
     from google import genai
-    return genai.Client(api_key=api_key)
+    try:
+        return genai.Client(
+            api_key=api_key,
+            http_options={
+                "timeout": int(timeout_ms),
+                "retry_options": {"attempts": 1},
+            },
+        )
+    except (TypeError, ValueError):
+        try:
+            return genai.Client(api_key=api_key, http_options={"timeout": int(timeout_ms)})
+        except (TypeError, ValueError):
+            return genai.Client(api_key=api_key)
+
+
+class _ThreadClientPool:
+    """Thread-local Gemini Client pool avoiding shared HTTP/2 connection contention across workers."""
+
+    def __init__(
+        self,
+        api_key: str,
+        client_factory: Optional[Callable[[str], object]] = None,
+        timeout_ms: int = 17_000,
+    ) -> None:
+        self._api_key = api_key
+        self._client_factory = client_factory
+        self._timeout_ms = int(timeout_ms)
+        self._tls = threading.local()
+        self._shared_mock = client_factory("") if client_factory is not None else None
+
+    def get(self):
+        if self._client_factory is not None:
+            return self._shared_mock
+        client = getattr(self._tls, "client", None)
+        if client is None:
+            client = _create_genai_client(self._api_key, timeout_ms=self._timeout_ms)
+            self._tls.client = client
+        return client
+
+    def reset_current(self):
+        if self._client_factory is not None:
+            return self._shared_mock
+        old = getattr(self._tls, "client", None)
+        if old is not None:
+            try:
+                close_fn = getattr(old, "close", None)
+                if callable(close_fn):
+                    close_fn()
+            except Exception:
+                pass
+        self._tls.client = None
+        return self.get()
+
+
+def _default_request_timeout_s(model: str) -> float:
+    """Per-request hard timeout in seconds tuned to each model's real latency."""
+    if model == "gemini-3.1-flash-lite":
+        return 15.0
+    if model == "gemini-helium":
+        return 25.0
+    return 50.0
 
 
 def _strip_json_fences(text: str) -> str:
@@ -623,11 +683,10 @@ def _strip_json_fences(text: str) -> str:
     return cleaned.strip()
 
 
-def _fast_generation_config(model: str) -> dict:
-    """Return lowest-latency supported thinking_level for classification/OCR extraction."""
-    if model in ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite"):
-        return {"thinking_level": "minimal"}
-    return {"thinking_level": "low"}
+def _fast_generation_config(model: str, max_output_tokens: int = 2400) -> dict:
+    """Return lowest-latency supported thinking_level and safe output token cap."""
+    level = "minimal" if model in ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite") else "low"
+    return {"thinking_level": level, "max_output_tokens": int(max_output_tokens)}
 
 
 def _sleep_cancelable(seconds: float, cancel_event: Optional[threading.Event]) -> bool:
@@ -638,6 +697,49 @@ def _sleep_cancelable(seconds: float, cancel_event: Optional[threading.Event]) -
     return cancel_event.wait(timeout=seconds)
 
 
+def _is_auth_error(exc: Exception) -> bool:
+    low = str(exc).lower()
+    return any(tok in low for tok in ("api_key_invalid", "invalid api key", "401", "403", "permission_denied"))
+
+
+def _is_rate_limit_error(exc: Exception) -> bool:
+    low = str(exc).lower()
+    return any(tok in low for tok in ("429", "quota", "rate", "resource_exhausted"))
+
+
+def _is_timeout_or_network_error(exc: Exception) -> bool:
+    if isinstance(exc, TimeoutError):
+        return True
+    low = str(exc).lower()
+    return any(
+        tok in low
+        for tok in (
+            "timeout",
+            "timed out",
+            "readerror",
+            "connecterror",
+            "connection",
+            "reset by peer",
+            "broken pipe",
+            "remoteprotocolerror",
+            "eof",
+            "ssl",
+        )
+    )
+
+
+def _is_transient_batch_error(exc: Exception) -> bool:
+    if _is_auth_error(exc):
+        return False
+    low = str(exc).lower()
+    return (
+        _is_timeout_or_network_error(exc)
+        or _is_rate_limit_error(exc)
+        or ("503" in low)
+        or ("temporarily unavailable" in low)
+    )
+
+
 def _call_interactions_json(
     client,
     model: str,
@@ -645,11 +747,17 @@ def _call_interactions_json(
     schema: dict,
     on_rate_limit: Optional[Callable[[], None]] = None,
     cancel_event: Optional[threading.Event] = None,
+    request_timeout_s: Optional[float] = None,
+    max_output_tokens: int = 2400,
+    on_reset_client: Optional[Callable[[], object]] = None,
 ) -> dict:
     last_exc: Optional[Exception] = None
     interaction = None
     use_gen_cfg = True
-    gen_cfg = _fast_generation_config(model)
+    use_timeout_opts = True
+    gen_cfg = _fast_generation_config(model, max_output_tokens=max_output_tokens)
+    eff_timeout = float(request_timeout_s if request_timeout_s is not None else _default_request_timeout_s(model))
+    active_client = client
     for attempt in range(3):
         if cancel_event is not None and cancel_event.is_set():
             return {}
@@ -666,29 +774,50 @@ def _call_interactions_json(
             }
             if use_gen_cfg and gen_cfg:
                 kwargs["generation_config"] = gen_cfg
-            interaction = client.interactions.create(**kwargs)
+            if use_timeout_opts:
+                kwargs["timeout"] = eff_timeout
+                kwargs["automatic_continuation"] = False
+            interaction = active_client.interactions.create(**kwargs)
             break
         except TypeError as exc:
             last_exc = exc
-            if use_gen_cfg and "generation_config" in str(exc):
+            msg = str(exc)
+            if use_timeout_opts and ("timeout" in msg or "automatic_continuation" in msg):
+                use_timeout_opts = False
+                continue
+            if use_gen_cfg and "generation_config" in msg:
                 use_gen_cfg = False
                 continue
             raise
         except Exception as exc:
             last_exc = exc
             low = str(exc).lower()
-            if use_gen_cfg and ("thinking" in low or "generation_config" in low) and ("400" in low or "invalid" in low or "unsupported" in low):
+            if use_gen_cfg and ("thinking" in low or "generation_config" in low or "max_output_tokens" in low) and ("400" in low or "invalid" in low or "unsupported" in low):
                 use_gen_cfg = False
                 continue
-            is_rate = any(tok in low for tok in ("429", "quota", "rate", "resource_exhausted"))
+            is_rate = _is_rate_limit_error(exc)
             if is_rate and on_rate_limit is not None:
                 try:
                     on_rate_limit()
                 except Exception:
                     pass
-            is_transient = is_rate or ("temporarily unavailable" in low) or ("503" in low)
+            is_timeout_or_net = _is_timeout_or_network_error(exc)
+            is_transient = is_rate or is_timeout_or_net or ("temporarily unavailable" in low) or ("503" in low)
             if is_transient and attempt < 2:
-                if _sleep_cancelable(1.0 if attempt == 0 else 2.2, cancel_event):
+                if is_timeout_or_net and on_reset_client is not None:
+                    try:
+                        reset_c = on_reset_client()
+                        if reset_c is not None:
+                            active_client = reset_c
+                    except Exception:
+                        pass
+                if is_rate:
+                    delay = 1.8 if attempt == 0 else 4.0
+                elif is_timeout_or_net:
+                    delay = 0.4
+                else:
+                    delay = 1.0 if attempt == 0 else 2.2
+                if _sleep_cancelable(delay, cancel_event):
                     return {}
                 continue
             raise
@@ -1258,7 +1387,7 @@ def estimate_vision_index(
     batches = (unique_reps + batch_size - 1) // batch_size if unique_reps else 0
 
     if model == "gemini-3.1-flash-lite":
-        per_wave_low, per_wave_high = (1.8, 3.2) if use_mosaic else (2.5, 4.5)
+        per_wave_low, per_wave_high = (2.4, 4.8) if use_mosaic else (2.5, 4.5)
     elif model == "gemini-3.5-flash-lite":
         per_wave_low, per_wave_high = (12.0, 25.0)
     else:
@@ -1337,10 +1466,13 @@ def index_scan_vision_stream(
                 ensure_ascii=False,
             ) + "\n"
             return
-        client = _create_genai_client(api_key)
     else:
         api_key = ""
-        client = client_factory("")
+    client_pool = _ThreadClientPool(
+        api_key,
+        client_factory=client_factory,
+        timeout_ms=int(_default_request_timeout_s(model) * 1000) + 2000,
+    )
 
     target_items = scan_result.items if force else [it for it in scan_result.items if not it.vision_analyzed]
     reps, rep_map, dedup_saved = _dedupe_visual_representatives(target_items)
@@ -1379,6 +1511,7 @@ def index_scan_vision_stream(
     cancel_event = threading.Event()
     throttle_lock = threading.Lock()
     active_limit = [min(max_workers, len(rep_batches))]
+    errors: list[str] = []
 
     def _on_rate_limit() -> None:
         with throttle_lock:
@@ -1426,25 +1559,43 @@ def index_scan_vision_stream(
                 cell=mosaic_cell,
             )
             blocks = _build_mosaic_input(encoded_batch, sheet_b64, mem_prompt=mem_prompt)
-            payload = _call_interactions_json(
-                client,
-                model,
-                blocks,
-                _MOSAIC_BATCH_SCHEMA,
-                on_rate_limit=_on_rate_limit,
-                cancel_event=cancel_event,
-            )
+            try:
+                payload = _call_interactions_json(
+                    client_pool.get(),
+                    model,
+                    blocks,
+                    _MOSAIC_BATCH_SCHEMA,
+                    on_rate_limit=_on_rate_limit,
+                    cancel_event=cancel_event,
+                    max_output_tokens=2048,
+                    on_reset_client=client_pool.reset_current,
+                )
+            except Exception as exc:
+                if not _is_transient_batch_error(exc):
+                    raise
+                with throttle_lock:
+                    errors.append(_sanitize_error_message(exc, api_key))
+                return [e[0] for e in encoded_batch], {}, True
             return [e[0] for e in encoded_batch], _normalize_mosaic_response(encoded_batch, payload), True
 
         blocks = _build_index_input(encoded_batch, mem_prompt=mem_prompt)
-        payload = _call_interactions_json(
-            client,
-            model,
-            blocks,
-            _INDEX_BATCH_SCHEMA,
-            on_rate_limit=_on_rate_limit,
-            cancel_event=cancel_event,
-        )
+        try:
+            payload = _call_interactions_json(
+                client_pool.get(),
+                model,
+                blocks,
+                _INDEX_BATCH_SCHEMA,
+                on_rate_limit=_on_rate_limit,
+                cancel_event=cancel_event,
+                max_output_tokens=3072,
+                on_reset_client=client_pool.reset_current,
+            )
+        except Exception as exc:
+            if not _is_transient_batch_error(exc):
+                raise
+            with throttle_lock:
+                errors.append(_sanitize_error_message(exc, api_key))
+            return [e[0] for e in encoded_batch], {}, False
         by_id = {
             str(e.get("id")): e
             for e in (payload.get("items") or [])
@@ -1463,14 +1614,23 @@ def index_scan_vision_stream(
         if not encoded_batch or cancel_event.is_set():
             return [r for r in rep_batch], {}
         blocks = _build_index_input(encoded_batch, mem_prompt=mem_prompt)
-        payload = _call_interactions_json(
-            client,
-            model,
-            blocks,
-            _INDEX_BATCH_SCHEMA,
-            on_rate_limit=_on_rate_limit,
-            cancel_event=cancel_event,
-        )
+        try:
+            payload = _call_interactions_json(
+                client_pool.get(),
+                model,
+                blocks,
+                _INDEX_BATCH_SCHEMA,
+                on_rate_limit=_on_rate_limit,
+                cancel_event=cancel_event,
+                max_output_tokens=3072,
+                on_reset_client=client_pool.reset_current,
+            )
+        except Exception as exc:
+            if not _is_transient_batch_error(exc):
+                raise
+            with throttle_lock:
+                errors.append(_sanitize_error_message(exc, api_key))
+            return [e[0] for e in encoded_batch], {}
         by_id = {
             str(e.get("id")): e
             for e in (payload.get("items") or [])
@@ -1482,7 +1642,6 @@ def index_scan_vision_stream(
     verified_count = 0
     analyzed_member_ids: set[str] = set()
     pass1_conf_by_id: dict[str, float] = {}
-    errors: list[str] = []
     was_cancelled = False
     next_idx = 0
 
@@ -1536,6 +1695,9 @@ def index_scan_vision_stream(
                         and next_idx < len(rep_batches)
                         and len(in_flight) < active_limit[0]
                     ):
+                        if client_factory is None and next_idx > 0 and len(rep_batches) >= 6:
+                            if _sleep_cancelable(0.2, cancel_event):
+                                break
                         rb = rep_batches[next_idx]
                         next_idx += 1
                         fut = pool.submit(_run_rep_batch, rb)
@@ -1625,11 +1787,11 @@ def index_scan_vision_stream(
             extra_cap = max(8, int(total_reps * 0.25))
             verify_reps = missed_reps + verify_extra[:extra_cap]
             if verify_reps:
-                v_batches = _chunk_list(verify_reps, 10)
+                v_batches = _chunk_list(verify_reps, 12)
                 v_done = 0
                 v_total = len(verify_reps)
                 v_next = 0
-                v_workers = min(max_workers, len(v_batches))
+                v_workers = max(1, min(2, active_limit[0], len(v_batches)))
                 v_pool = concurrent.futures.ThreadPoolExecutor(max_workers=v_workers)
                 v_in_flight: dict[concurrent.futures.Future, list[MediaItem]] = {}
                 try:
@@ -1637,7 +1799,7 @@ def index_scan_vision_stream(
                         while (
                             not cancel_event.is_set()
                             and v_next < len(v_batches)
-                            and len(v_in_flight) < active_limit[0]
+                            and len(v_in_flight) < min(v_workers, active_limit[0])
                         ):
                             vb = v_batches[v_next]
                             v_next += 1
@@ -1680,7 +1842,7 @@ def index_scan_vision_stream(
                                     "total": total_reps,
                                     "analyzed_members": len(analyzed_member_ids),
                                     "elapsed_s": round(elapsed_s, 2),
-                                    "active_workers": active_limit[0],
+                                    "active_workers": min(v_workers, active_limit[0]),
                                     "model": model,
                                 },
                                 ensure_ascii=False,
@@ -1704,6 +1866,9 @@ def index_scan_vision_stream(
     elapsed_total = round(time.perf_counter() - t_start, 2)
     still_missing = sum(1 for it in scan_result.items if not it.vision_analyzed)
     analyzed_members = len(analyzed_member_ids)
+    if not was_cancelled and analyzed_members == 0 and errors:
+        yield json.dumps({"type": "error", "code": "api_error", "message": errors[0]}, ensure_ascii=False) + "\n"
+        return
     if was_cancelled:
         yield json.dumps(
             {
@@ -1843,10 +2008,13 @@ def run_vision_chat_filter_stream(
                 ensure_ascii=False,
             ) + "\n"
             return
-        client = _create_genai_client(api_key)
     else:
         api_key = ""
-        client = client_factory("")
+    client_pool = _ThreadClientPool(
+        api_key,
+        client_factory=client_factory,
+        timeout_ms=int(_default_request_timeout_s(model) * 1000) + 2000,
+    )
 
     reps, rep_map, dedup_saved = _dedupe_visual_representatives(candidates)
     cached_hits = sum(1 for r in reps if r.vision_analyzed)
@@ -1904,11 +2072,13 @@ def run_vision_chat_filter_stream(
             return [], {}
         blocks = _build_chat_match_input(visual_prompt, encoded_batch, mem_prompt=mem_prompt)
         payload = _call_interactions_json(
-            client,
+            client_pool.get(),
             model,
             blocks,
             _CHAT_MATCH_SCHEMA,
             on_rate_limit=_on_rate_limit,
+            max_output_tokens=3072,
+            on_reset_client=client_pool.reset_current,
         )
         return [e[0] for e in encoded_batch], payload
 
@@ -1995,11 +2165,13 @@ def run_vision_chat_filter_stream(
             for chunk in _chunk_list(cached_reps, 60):
                 blocks = _build_chat_cache_rerank_input(visual_prompt, chunk, mem_prompt=mem_prompt)
                 payload = _call_interactions_json(
-                    client,
+                    client_pool.get(),
                     model,
                     blocks,
                     _CHAT_CACHE_RERANK_SCHEMA,
                     on_rate_limit=_on_rate_limit,
+                    max_output_tokens=2048,
+                    on_reset_client=client_pool.reset_current,
                 )
                 if not suggested_name and payload.get("suggested_folder_name"):
                     suggested_name = str(payload.get("suggested_folder_name") or "").strip()

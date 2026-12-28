@@ -17,7 +17,7 @@
    - Lần đầu mở app, bấm nút "Lấy API Key miễn phí" (mở Google AI Studio) để tạo key.
    - Sau đó bấm "Gắn Gemini API Key ngay", dán key và bấm "Lưu key".
    - Key được lưu VĨNH VIỄN trong Windows Credential Manager + %APPDATA%\LocHinhAnhPro\vision_config.json.
-   - Mặc định dùng model gemini-3.1-flash-lite + chế độ "Siêu tốc Lưới 4x4 (6 luồng x 16 ảnh)" giúp nhanh gấp 10-30 lần và rẻ gấp 4 lần, tự kiểm tra lại ảnh khó/hóa đơn, dùng cache cho Chat AI và có nút Dừng / Chạy tiếp không mất cache.
+   - Mặc định dùng model gemini-3.1-flash-lite + chế độ "Siêu tốc Lưới 4x4 (4 luong x 16 anh)" giúp nhanh gấp 10-30 lần và rẻ gấp 4 lần, tự kiểm tra lại ảnh khó/hóa đơn, dùng cache cho Chat AI và có nút Dừng / Chạy tiếp không mất cache.
 
 4. TÍCH HỢP WINDOWS & PHÍM TẮT KIỂU LIGHTROOM
    - Bật "Thêm vào menu chuột phải Windows Explorer" trong Tùy chọn Pro -> mục 7 (không cần quyền Admin).

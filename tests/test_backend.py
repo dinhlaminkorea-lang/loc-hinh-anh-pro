@@ -1236,7 +1236,7 @@ class TestLocHinhAnhProV30(unittest.TestCase):
         from backend.models import RevealPathRequest
 
         health = main_app.health()
-        self.assertEqual(health["version"], "4.4.0")
+        self.assertEqual(health["version"], "4.4.1")
         self.assertIn("desktop_mode", health)
         self.assertIn("frozen", health)
         self.assertIn("platform", health)
@@ -1304,7 +1304,7 @@ class TestLocHinhAnhProV30(unittest.TestCase):
             self.assertTrue(out_json.is_file())
             report = json.loads(out_json.read_text(encoding="utf-8"))
             self.assertTrue(report["ok"], msg=f"Smoke report errors: {report.get('errors')}")
-            self.assertEqual(report["version"], "4.4.0")
+            self.assertEqual(report["version"], "4.4.1")
             self.assertTrue(report["checks"]["api_health"])
             self.assertTrue(report["checks"]["index_html_served"])
             self.assertTrue(report["checks"]["frontend_index_exists"])
@@ -1617,7 +1617,7 @@ class TestLocHinhAnhProV30(unittest.TestCase):
                 self.assertFalse(mig_cfg["model_pinned"])
                 self.assertEqual(mig_cfg["speed_profile"], "hyper")
                 self.assertEqual(mig_cfg["batch_size"], 16)
-                self.assertEqual(mig_cfg["concurrency"], 6)
+                self.assertEqual(mig_cfg["concurrency"], 4)
                 self.assertEqual(mig_cfg["auto_vision_limit"], 96)
 
                 # Explicit model selection pins it and persists across reload
@@ -1801,6 +1801,169 @@ class TestLocHinhAnhProV30(unittest.TestCase):
                 self.assertEqual(res_evt["file_ids"], ["v44_5"])
             finally:
                 for fid in added_ids:
+                    THUMB_INDEX.pop(fid, None)
+                    CACHE_KEY_INDEX.pop(fid, None)
+                cache_db.CACHE_DB_PATH = orig_cache_db
+                vision_ai.VISION_CONFIG_FILE = orig_cfg
+                vision_ai.APP_DATA_DIR = orig_dir
+
+    def test_v441_timeout_retry_and_thread_local_client_pool(self) -> None:
+        import concurrent.futures
+        import types
+        from unittest.mock import patch
+        from backend import vision_ai
+
+        # 1. TimeoutError triggers on_reset_client and succeeds on retry
+        resets = {"n": 0}
+        calls = {"n": 0}
+
+        class _FlakyInteractions:
+            def create(self, **kwargs):
+                calls["n"] += 1
+                if calls["n"] == 1:
+                    raise TimeoutError("Request timed out")
+                self.last_kwargs = kwargs
+                return types.SimpleNamespace(output_text='{"items":[]}')
+
+        flaky_inst = _FlakyInteractions()
+        c1 = types.SimpleNamespace(interactions=flaky_inst)
+        c2 = types.SimpleNamespace(interactions=flaky_inst)
+
+        def _reset():
+            resets["n"] += 1
+            return c2
+
+        out = vision_ai._call_interactions_json(
+            c1,
+            "gemini-3.1-flash-lite",
+            [{"type": "text", "text": "ping"}],
+            {"type": "object", "properties": {"items": {"type": "array"}}},
+            request_timeout_s=5.0,
+            max_output_tokens=1024,
+            on_reset_client=_reset,
+        )
+        self.assertEqual(out, {"items": []})
+        self.assertEqual(calls["n"], 2)
+        self.assertEqual(resets["n"], 1)
+        self.assertEqual(flaky_inst.last_kwargs["timeout"], 5.0)
+        self.assertFalse(flaky_inst.last_kwargs["automatic_continuation"])
+        self.assertEqual(flaky_inst.last_kwargs["generation_config"]["max_output_tokens"], 1024)
+
+        # 2. Older mock client without timeout/automatic_continuation kwargs falls back cleanly on TypeError
+        def _strict_create(model, store, input, response_format, generation_config=None):
+            return types.SimpleNamespace(output_text='{"ok": true}')
+
+        strict_client = types.SimpleNamespace(interactions=types.SimpleNamespace(create=_strict_create))
+        out2 = vision_ai._call_interactions_json(
+            strict_client,
+            "gemini-3.1-flash-lite",
+            [{"type": "text", "text": "ping"}],
+            {"type": "object"},
+        )
+        self.assertEqual(out2, {"ok": True})
+
+        # 3. _ThreadClientPool creates distinct real client instances per worker thread and refreshes on reset_current()
+        created_ids: list[int] = []
+
+        def _fake_create(api_key: str, timeout_ms: int = 22_000):
+            obj = types.SimpleNamespace(api_key=api_key, timeout_ms=timeout_ms, closed=False)
+            obj.close = lambda: setattr(obj, "closed", True)
+            created_ids.append(id(obj))
+            return obj
+
+        with patch.object(vision_ai, "_create_genai_client", side_effect=_fake_create):
+            import threading
+            barrier = threading.Barrier(2, timeout=5.0)
+            pool = vision_ai._ThreadClientPool("fake-key", client_factory=None, timeout_ms=15_000)
+
+            def _worker(_i: int) -> tuple[int, int]:
+                first = pool.get()
+                same = pool.get()
+                self.assertIs(first, same)
+                self.assertEqual(first.timeout_ms, 15_000)
+                barrier.wait()
+                refreshed = pool.reset_current()
+                self.assertTrue(first.closed)
+                self.assertIsNot(first, refreshed)
+                return id(first), id(refreshed)
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex:
+                res_pairs = list(ex.map(_worker, range(2)))
+            self.assertEqual(len({p[0] for p in res_pairs}), 2)
+            self.assertEqual(len(created_ids), 4)
+
+        # 4. HTTP 429 in Pass-2 Auto-Verify is non-fatal: Pass-1 results stay saved & done event emits warning
+        from backend.models import MediaItem, ScanResult, ScanSummary
+        from backend.scanner import CACHE_KEY_INDEX, THUMB_INDEX
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tp = Path(tmp)
+            orig_cache_db = cache_db.CACHE_DB_PATH
+            orig_cfg = vision_ai.VISION_CONFIG_FILE
+            orig_dir = vision_ai.APP_DATA_DIR
+            cache_db.CACHE_DB_PATH = tp / "v441_429.sqlite"
+            vision_ai.APP_DATA_DIR = tp
+            vision_ai.VISION_CONFIG_FILE = tp / "vision_config.json"
+            added: list[str] = []
+            try:
+                vision_ai.save_vision_config(model="gemini-3.1-flash-lite", speed_profile="hyper")
+                items = []
+                for i in range(6):
+                    fid = f"r429_{i}"
+                    p = tp / f"{fid}.jpg"
+                    Image.new("RGB", (80, 60), (50 + i * 20, 90, 130)).save(p, format="JPEG")
+                    THUMB_INDEX[fid] = p
+                    CACHE_KEY_INDEX[fid] = f"rk_{i}"
+                    added.append(fid)
+                    items.append(
+                        MediaItem(
+                            id=fid,
+                            filename=f"IMG_{i}.JPG",
+                            path=str(tp / f"IMG_{i}.JPG"),
+                            relative_path=f"IMG_{i}.JPG",
+                            media_type="image",
+                            ext=".jpg",
+                            format_label="JPG",
+                            size_bytes=1024,
+                            taken_at="2026-12-01T10:00:00+00:00",
+                            thumbnail_url=f"/api/thumbnail/{fid}",
+                            media_url=f"/api/media/{fid}",
+                        )
+                    )
+                scan = ScanResult(
+                    scan_id="s_429",
+                    root_path=str(tp),
+                    recursive=False,
+                    scanned_at="2026-12-01T10:00:00+00:00",
+                    items=items,
+                    summary=ScanSummary(total_files=6, image_count=6),
+                )
+
+                class _Pass2RateLimitInteractions:
+                    def create(self, **kwargs):
+                        props = kwargs["response_format"]["schema"]["properties"]
+                        if "n" in props["items"]["items"]["properties"]:
+                            out_items = [
+                                {"n": n, "c": 4 if n == 1 else 2, "cf": 0.90, "cap": "Hóa đơn" if n == 1 else "Biển", "tags": []}
+                                for n in range(1, 7)
+                            ]
+                            return types.SimpleNamespace(output_text=json.dumps({"items": out_items}, ensure_ascii=False))
+                        raise RuntimeError("HTTP 429 resource_exhausted rate limit")
+
+                fake_429 = types.SimpleNamespace(interactions=_Pass2RateLimitInteractions())
+                with patch.object(vision_ai, "_sleep_cancelable", return_value=False):
+                    evts = [
+                        json.loads(line)
+                        for line in vision_ai.index_scan_vision_stream(scan, force=True, client_factory=lambda _k: fake_429)
+                    ]
+                done_evt = evts[-1]
+                self.assertEqual(done_evt["type"], "done")
+                self.assertEqual(done_evt["analyzed_count"], 6)
+                self.assertEqual(done_evt["verified_count"], 0)
+                self.assertTrue(done_evt["errors"])
+                self.assertIn("Free Tier", done_evt["errors"][0])
+            finally:
+                for fid in added:
                     THUMB_INDEX.pop(fid, None)
                     CACHE_KEY_INDEX.pop(fid, None)
                 cache_db.CACHE_DB_PATH = orig_cache_db

@@ -123,7 +123,7 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="Lọc Hình Ảnh Pro", version="4.4.0", lifespan=lifespan)
+app = FastAPI(title="Lọc Hình Ảnh Pro", version="4.4.1", lifespan=lifespan)
 
 
 def _count_direct_media(folder: Path) -> int:
@@ -224,7 +224,7 @@ def _discover_drives() -> list[dict]:
 def health() -> dict:
     return {
         "status": "ok",
-        "version": "4.4.0",
+        "version": "4.4.1",
         "app": "Lọc Hình Ảnh Pro",
         "desktop_mode": os.environ.get("LOC_HINH_ANH_DESKTOP") == "1",
         "frozen": is_frozen(),
